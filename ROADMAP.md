@@ -427,6 +427,11 @@ as shown by the parity report.
   - [x] A lever powers lamps through the conducting block it is attached to. Stone conducts, glass does
         not, and removing the powered lever leaves the same four-tick delay across a save and reload
         (`lever_lamp_delay_survives_reload`).
+  - [x] Redstone dust placed on supported, level surfaces carries lever power across loaded chunk borders.
+        Wire states, the fifteen-block reach, breaking wire or its support, stacked lamps, and the lamp's
+        four-tick turn-off delay are compared with vanilla (`flat_wire_powers_a_lamp_across_a_chunk_border`).
+        Engine tests cover switching isolated dust between a cross and a dot, and restoring the correct
+        power when an affected neighboring chunk reloads.
 - [ ] Items and data components, inventories and containers, crafting and smelting, loot tables.
   - [x] The item registry, item stacks, and the player's inventory menu in Creative, with its changes sent to
         the client.

@@ -1863,6 +1863,7 @@ impl World {
         }
         if kept {
             self.load_furnaces(pos);
+            self.reconcile_redstone_edges(pos);
         }
         // A lit chunk saved while its light was out of date is lit again, as vanilla would.
         if kept
@@ -5253,6 +5254,208 @@ mod tests {
     }
 
     #[test]
+    fn wire_notifications_reach_both_stacked_lamps_but_raw_writes_do_not() {
+        use crate::neighbor::{UPDATE_ALL, UPDATE_LIMIT};
+        use crate::redstone::{LAMP, LEVER, WIRE};
+
+        let folder = Folder::new();
+        let chunk = ChunkPos { x: 0, z: 0 };
+        save(&folder, &[(chunk, DATA_VERSION)]);
+        let mut world = World::open(&folder.0, BIOMES).unwrap();
+        load_chunks(&mut world, &[chunk]);
+        let states = block_states();
+        let wire = BlockPos { x: 9, y: 65, z: 8 };
+        let lamps = [BlockPos { y: 64, ..wire }, BlockPos { y: 63, ..wire }];
+        let lever = BlockPos { x: 8, ..wire };
+        let floor_lever = |powered| {
+            states
+                .state(
+                    LEVER,
+                    [("face", "floor"), ("facing", "north"), ("powered", powered)],
+                )
+                .unwrap()
+                .0
+        };
+        let lever_on = floor_lever("true");
+        let lever_off = floor_lever("false");
+        let unlit = states.default_state(LAMP).unwrap();
+        let lit = states.state(LAMP, [("lit", "true")]).unwrap().0;
+        let dust = states
+            .state(WIRE, [("east", "side"), ("west", "side")])
+            .unwrap()
+            .0;
+        let stone = states.default_state("minecraft:stone").unwrap();
+        let air = states.default_state("minecraft:air").unwrap();
+        world
+            .set_block_state(BlockPos { y: 64, ..lever }, stone)
+            .unwrap();
+        world.set_block_state(lever, lever_on).unwrap();
+        for pos in lamps {
+            world.set_block_state(pos, unlit).unwrap();
+        }
+
+        world.set_block_state(wire, dust).unwrap();
+        assert_eq!(world.block_state(wire), Some(dust));
+        assert!(
+            lamps
+                .iter()
+                .all(|&pos| world.block_state(pos) == Some(unlit))
+        );
+        world.set_block_state(wire, air).unwrap();
+
+        world.set_block_state(lever, lever_off).unwrap();
+        assert!(world.set_block(wire, dust, UPDATE_ALL, UPDATE_LIMIT));
+        world.toggle_lever(lever, lever_off);
+        assert!(lamps.iter().all(|&pos| world.block_state(pos) == Some(lit)));
+        world.toggle_lever(lever, lever_on);
+        for _ in 0..3 {
+            world.tick_scheduled();
+            assert!(lamps.iter().all(|&pos| world.block_state(pos) == Some(lit)));
+        }
+        world.tick_scheduled();
+        assert!(
+            lamps
+                .iter()
+                .all(|&pos| world.block_state(pos) == Some(unlit))
+        );
+
+        let bottom = BlockPos {
+            y: block::MIN_Y,
+            ..wire
+        };
+        world.set_block_state(bottom, dust).unwrap();
+        assert!(world.set_block(BlockPos { x: 8, ..bottom }, air, UPDATE_ALL, UPDATE_LIMIT));
+        assert_eq!(world.block_state(bottom), Some(air));
+    }
+
+    #[test]
+    fn a_missing_chunk_does_not_add_a_wire_connection() {
+        use crate::neighbor::{UPDATE_ALL, UPDATE_LIMIT};
+        use crate::redstone::{LAMP, LEVER, WIRE};
+
+        let folder = Folder::new();
+        let chunks = [ChunkPos { x: 0, z: 0 }, ChunkPos { x: 1, z: 0 }];
+        save(&folder, &[(chunks[0], DATA_VERSION)]);
+        let mut world = World::open(&folder.0, BIOMES).unwrap();
+        load_chunks(&mut world, &chunks[..1]);
+        wait_until(|| {
+            world.update(chunks).unwrap();
+            matches!(world.chunk(chunks[1]), Some(ChunkState::Missing))
+        });
+        let states = block_states();
+        let wire = BlockPos { x: 15, y: 65, z: 8 };
+        let lever = BlockPos { z: 7, ..wire };
+        let lamp = BlockPos { z: 9, ..wire };
+        let mut set = |pos, name, properties: &[(&str, &str)]| {
+            let state = states.state(name, properties.iter().copied()).unwrap().0;
+            assert!(world.set_block(pos, state, UPDATE_ALL, UPDATE_LIMIT));
+        };
+        set(BlockPos { y: 64, ..wire }, "minecraft:stone", &[]);
+        set(BlockPos { y: 64, ..lever }, "minecraft:stone", &[]);
+        set(lamp, LAMP, &[]);
+        set(
+            wire,
+            WIRE,
+            &[
+                ("north", "side"),
+                ("east", "side"),
+                ("south", "side"),
+                ("west", "side"),
+            ],
+        );
+        set(lever, LEVER, &[("powered", "true")]);
+        assert_eq!(
+            world.block_state(wire),
+            states
+                .state(
+                    WIRE,
+                    [("north", "side"), ("south", "side"), ("power", "15")]
+                )
+                .map(|state| state.0)
+        );
+        assert_eq!(
+            world.block_state(lamp),
+            states.state(LAMP, [("lit", "true")]).map(|state| state.0)
+        );
+    }
+
+    #[test]
+    fn reloading_a_chunk_repairs_wire_power_after_the_levers_change() {
+        use crate::neighbor::{UPDATE_ALL, UPDATE_LIMIT};
+        use crate::redstone::{LAMP, LEVER, WIRE};
+
+        for reopen in [false, true] {
+            let folder = Folder::new();
+            let chunks = [ChunkPos { x: 0, z: 0 }, ChunkPos { x: 1, z: 0 }];
+            save(&folder, &chunks.map(|pos| (pos, DATA_VERSION)));
+            let mut world = World::open(&folder.0, BIOMES).unwrap();
+            load_chunks(&mut world, &chunks);
+            let states = block_states();
+            let stone = states.default_state("minecraft:stone").unwrap();
+            let dust = states
+                .state(WIRE, [("east", "side"), ("west", "side")])
+                .unwrap()
+                .0;
+            let unlit = states.default_state(LAMP).unwrap();
+            let lit = states.state(LAMP, [("lit", "true")]).unwrap().0;
+            // One line crosses the border. The other starts a block inside the eastern chunk,
+            // behind the conducting block to which its lever is attached.
+            let mut sources = Vec::new();
+            for (z, start, x, face) in [(7, 15, 14, "floor"), (11, 17, 15, "wall")] {
+                let at = |x, y| BlockPos { x, y, z };
+                for x in 14..=20 {
+                    world.set_block_state(at(x, 64), stone).unwrap();
+                }
+                if face == "wall" {
+                    world.set_block_state(at(16, 65), stone).unwrap();
+                }
+                assert!(world.set_block(at(20, 65), unlit, UPDATE_ALL, UPDATE_LIMIT));
+                for x in start..20 {
+                    assert!(world.set_block(at(x, 65), dust, UPDATE_ALL, UPDATE_LIMIT));
+                }
+                let lever = |powered| {
+                    states
+                        .state(
+                            LEVER,
+                            [("powered", powered), ("face", face), ("facing", "west")],
+                        )
+                        .unwrap()
+                        .0
+                };
+                let off = lever("false");
+                world.set_block_state(at(x, 65), off).unwrap();
+                world.toggle_lever(at(x, 65), off);
+                assert_eq!(world.block_state(at(20, 65)), Some(lit));
+                sources.push((at(x, 65), lever("true"), at(20, 65)));
+            }
+            world.flush().unwrap();
+            wait_until(|| {
+                world.update([chunks[0]]).unwrap();
+                world.chunk(chunks[1]).is_none()
+            });
+            for &(lever, on, _) in &sources {
+                world.toggle_lever(lever, on);
+            }
+            if reopen {
+                world.flush().unwrap();
+                world = World::open(&folder.0, BIOMES).unwrap();
+            }
+            load_chunks(&mut world, &chunks);
+            for elapsed in 0..=4 {
+                for &(_, _, lamp) in &sources {
+                    assert_eq!(
+                        world.block_state(lamp),
+                        Some(if elapsed < 4 { lit } else { unlit })
+                    );
+                }
+                if elapsed < 4 {
+                    world.tick_scheduled();
+                }
+            }
+        }
+    }
+
+    #[test]
     fn players_place_blocks_from_their_creative_inventory_as_vanilla_places_them() {
         use crate::inventory::ItemStack;
         use harpas_core::block_behavior::Face;
@@ -5517,18 +5720,109 @@ mod tests {
         }
         // Restoring power before the scheduled tick keeps both lamps lit.
         place(&mut game, "minecraft:redstone_lamp", lever, Face::Up, top);
+
+        // The redstone item places wire, which carries power into a lamp placed at its end.
+        for (z, power) in [(9, "15"), (8, "14")] {
+            place(
+                &mut game,
+                "minecraft:redstone",
+                at(8, -52, z),
+                Face::Up,
+                top,
+            );
+            assert_eq!(
+                block(&game, at(8, -51, z)),
+                state(
+                    "minecraft:redstone_wire",
+                    &[("north", "side"), ("south", "side"), ("power", power)]
+                )
+            );
+        }
+        place(
+            &mut game,
+            "minecraft:redstone",
+            at(7, -52, 8),
+            Face::Up,
+            top,
+        );
+        assert_eq!(
+            block(&game, at(8, -51, 8)),
+            state(
+                "minecraft:redstone_wire",
+                &[("south", "side"), ("west", "side"), ("power", "14")]
+            )
+        );
+        place(
+            &mut game,
+            "minecraft:redstone_lamp",
+            at(6, -52, 8),
+            Face::Up,
+            top,
+        );
+        assert_eq!(block(&game, at(6, -51, 8)), lit);
+
+        // A lever at the side of the support powers isolated dust without connecting to an arm.
+        let isolated = at(8, -51, 5);
+        let side_lamp = at(9, -51, 5);
+        game.world.as_mut().unwrap().set_block_state(
+            at(7, -52, 5),
+            state(
+                "minecraft:lever",
+                &[("face", "wall"), ("facing", "west"), ("powered", "true")],
+            ),
+        );
+        place(
+            &mut game,
+            "minecraft:redstone",
+            at(8, -52, 5),
+            Face::Up,
+            top,
+        );
+        place(
+            &mut game,
+            "minecraft:redstone_lamp",
+            at(9, -52, 5),
+            Face::Up,
+            top,
+        );
+        assert_eq!(block(&game, side_lamp), lit);
+        place(&mut game, "minecraft:stone", isolated, Face::Up, top);
+        let dot = state("minecraft:redstone_wire", &[("power", "15")]);
+        assert_eq!(block(&game, isolated), dot);
+        assert!(
+            game.world
+                .as_ref()
+                .unwrap()
+                .block_ticks
+                .has_scheduled(crate::redstone::LAMP, side_lamp)
+        );
+        place(&mut game, "minecraft:stone", isolated, Face::Up, top);
+        assert_eq!(
+            block(&game, isolated),
+            state(
+                "minecraft:redstone_wire",
+                &[
+                    ("east", "side"),
+                    ("north", "side"),
+                    ("south", "side"),
+                    ("west", "side"),
+                    ("power", "15")
+                ]
+            )
+        );
         for _ in 0..4 {
             number += 1;
             tick(&mut game, number);
         }
         assert_eq!(block(&game, lamp), lit);
         assert_eq!(block(&game, indirect_lamp), lit);
+        assert_eq!(block(&game, side_lamp), lit);
 
         // In Survival the stack goes down by one, and the client is told at the player's next tick.
         game.players[0].player.profile.game_mode = GameMode::Survival;
         game.players[0]
             .inventory
-            .set_by_client(36, stack("minecraft:stone", 2));
+            .set_by_client(36, stack("minecraft:redstone", 2));
         received.try_iter().for_each(drop);
         game.pending.push(Event::Input {
             entity_id: 1,
@@ -5544,7 +5838,18 @@ mod tests {
         tick(&mut game, number);
         number += 1;
         tick(&mut game, number);
-        assert_eq!(block(&game, at(5, -51, 5)), state("minecraft:stone", &[]));
+        assert_eq!(
+            block(&game, at(5, -51, 5)),
+            state(
+                "minecraft:redstone_wire",
+                &[
+                    ("east", "side"),
+                    ("north", "side"),
+                    ("south", "side"),
+                    ("west", "side")
+                ]
+            )
+        );
         assert!(received.try_iter().any(|output| matches!(
             output,
             Output::SetSlot { slot: 36, stack, .. } if stack.count == 1

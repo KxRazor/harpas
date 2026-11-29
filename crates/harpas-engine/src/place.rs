@@ -27,6 +27,7 @@ use crate::furnace::{FURNACE, Furnace};
 use crate::inventory::{self, ItemStack};
 use crate::item_data::ItemCodec;
 use crate::neighbor::step;
+use crate::redstone::{self, LAMP, LEVER, WIRE};
 use crate::world::World;
 use crate::{Game, neighbor, player};
 
@@ -133,7 +134,6 @@ fn reacts_to_use(state: u32) -> bool {
                 | "water_cauldron"
                 | "lava_cauldron"
                 | "powder_snow_cauldron"
-                | "redstone_wire"
                 | "dragon_egg"
                 | "pumpkin"
                 | "sweet_berry_bush"
@@ -146,9 +146,12 @@ fn reacts_to_use(state: u32) -> bool {
 }
 
 /// The block an item places, when it is a block item whose placement is ported: the item and the block have the
-/// same name, except the torches, which place a wall torch on a wall.
+/// same name except for redstone dust, which places wire. Torches also need wall placement.
 fn placed_block(stack: &ItemStack) -> Option<u32> {
     let name = stack.name()?;
+    if name == "minecraft:redstone" {
+        return block_states().default_state(WIRE);
+    }
     if matches!(
         name,
         "minecraft:torch"
@@ -276,11 +279,20 @@ impl Game {
         let secondary = player.secondary_use && has_item;
         if !secondary {
             match block_states().name(clicked) {
-                Some(crate::redstone::LEVER) => {
+                Some(LEVER) => {
                     if let Some(world) = &mut self.world {
                         world.toggle_lever(hit, clicked);
                     }
                     return Placed::No;
+                }
+                Some(WIRE) if mode != player::GameMode::Adventure => {
+                    if self
+                        .world
+                        .as_mut()
+                        .is_some_and(|world| world.toggle_wire(hit, clicked))
+                    {
+                        return Placed::No;
+                    }
                 }
                 Some("minecraft:crafting_table") => self.open_crafting_table(index, hit),
                 Some(CHEST) => self.open_chest(index, hit),
@@ -396,7 +408,7 @@ impl Game {
                 && (context.face == Direction::Up || !context.upper_half());
             if bottom { "bottom" } else { "top" }
         };
-        if name == crate::redstone::LEVER {
+        if name == LEVER {
             let (face, facing) = match context.face {
                 Direction::Up => ("floor", context.facing),
                 Direction::Down => ("ceiling", context.facing),
@@ -404,8 +416,14 @@ impl Game {
             };
             return Some(with(block, &[("face", face), ("facing", facing.name())]));
         }
-        if name == crate::redstone::LAMP {
-            let powered = self.world.as_ref()?.lever_signal(context.pos) == Some(true);
+        if name == WIRE {
+            let world = self.world.as_ref()?;
+            let below = world.block_state(step(context.pos, Direction::Down))?;
+            return redstone::supports_wire(below)
+                .then(|| world.wire_shape(context.pos, block, true));
+        }
+        if name == LAMP {
+            let powered = self.world.as_ref()?.has_signal(context.pos, true) == Some(true);
             return Some(with(
                 block,
                 &[("lit", if powered { "true" } else { "false" })],

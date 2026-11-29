@@ -1,16 +1,28 @@
-//! Lever power, direct or through the attached block, and the four-tick turn-off delay of a redstone lamp.
+//! Lever power, flat redstone wiring and the four-tick turn-off delay of a redstone lamp.
 
 use harpas_core::block::block_states;
-use harpas_core::block_behavior::block_behavior;
+use harpas_core::block_behavior::{Face, block_behavior};
+use harpas_worldgen::java_hash::sort_small_block_positions;
 use harpas_worldgen::shape_update::Direction;
 
 use crate::block::{BlockPos, MAX_Y, MIN_Y};
-use crate::neighbor::{UPDATE_ALL, UPDATE_CLIENTS, UPDATE_LIMIT, step};
+use crate::neighbor::{UPDATE_ALL, UPDATE_CLIENTS, UPDATE_KNOWN_SHAPE, UPDATE_LIMIT, step};
 use crate::place::{property, with};
-use crate::world::{ChunkState, World};
+use crate::world::{ChunkPos, ChunkState, World};
 
 pub(crate) const LEVER: &str = "minecraft:lever";
 pub(crate) const LAMP: &str = "minecraft:redstone_lamp";
+pub(crate) const WIRE: &str = "minecraft:redstone_wire";
+
+const HORIZONTAL: [Direction; 4] = [
+    Direction::North,
+    Direction::East,
+    Direction::South,
+    Direction::West,
+];
+const POWER: [&str; 16] = [
+    "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15",
+];
 
 pub(crate) fn lamp_id(id: &str) -> Option<&'static str> {
     matches!(id, LAMP | "redstone_lamp").then_some(LAMP)
@@ -28,6 +40,31 @@ fn connected_direction(state: u32) -> Option<Direction> {
         "wall" => Direction::from_name(property(state, "facing")?),
         _ => None,
     }
+}
+
+pub(crate) fn supports_wire(state: u32) -> bool {
+    block_behavior().is_face_sturdy(state, Face::Up)
+        || block_states().name(state) == Some("minecraft:hopper")
+}
+
+fn wire_power(state: u32) -> usize {
+    if block_states().name(state) == Some(WIRE) {
+        property(state, "power")
+            .and_then(|p| p.parse().ok())
+            .unwrap_or(0)
+    } else {
+        0
+    }
+}
+
+fn with_connections(state: u32, connected: [bool; 4]) -> u32 {
+    let mut arms = HORIZONTAL.map(|direction| (direction.name(), "none"));
+    for ((_, side), connected) in arms.iter_mut().zip(connected) {
+        if connected {
+            *side = "side";
+        }
+    }
+    with(state, &arms)
 }
 
 impl World {
@@ -51,8 +88,211 @@ impl World {
         }
     }
 
+    /// `RedStoneWireBlock.getConnectionState`; a new wire starts as a cross.
+    fn wire_connections(&self, pos: BlockPos, state: u32, starts_cross: bool) -> [bool; 4] {
+        // shortcut: connect only on the same level until vertical wire updates are ported.
+        let connections = HORIZONTAL.map(|direction| {
+            let neighbor = step(pos, direction);
+            match self.block_state(neighbor) {
+                Some(neighbor) => matches!(block_states().name(neighbor), Some(WIRE | LEVER)),
+                None if matches!(self.chunk(neighbor.chunk()), Some(ChunkState::Missing)) => false,
+                None => property(state, direction.name()) != Some("none"),
+            }
+        });
+        if !starts_cross
+            && !connections.contains(&true)
+            && HORIZONTAL
+                .iter()
+                .all(|direction| property(state, direction.name()) == Some("none"))
+        {
+            return connections;
+        }
+        let [north, east, south, west] = connections;
+        [
+            north || !(east || west),
+            east || !(north || south),
+            south || !(east || west),
+            west || !(north || south),
+        ]
+    }
+
+    pub(crate) fn wire_shape(&self, pos: BlockPos, state: u32, starts_cross: bool) -> u32 {
+        with_connections(state, self.wire_connections(pos, state, starts_cross))
+    }
+
+    pub(crate) fn toggle_wire(&mut self, pos: BlockPos, state: u32) -> bool {
+        let arms = HORIZONTAL.map(|direction| property(state, direction.name()) != Some("none"));
+        if arms.contains(&true) && arms.contains(&false) {
+            return false;
+        }
+        let dot = with_connections(state, [false; 4]);
+        let new = self.wire_shape(pos, dot, !arms[0]);
+        if self.set_block(pos, new, UPDATE_ALL, UPDATE_LIMIT) {
+            self.update_wire_neighbors(pos);
+            true
+        } else {
+            false
+        }
+    }
+
+    pub(crate) fn wire_neighbor_changed(&mut self, pos: BlockPos, state: u32) {
+        if !self
+            .block_state(step(pos, Direction::Down))
+            .is_some_and(supports_wire)
+        {
+            self.drop_resources(state, pos, &crate::inventory::ItemStack::empty());
+            self.set_block(pos, crate::block::removed(state), UPDATE_ALL, UPDATE_LIMIT);
+        } else {
+            self.update_wire_power(pos, state);
+        }
+    }
+
+    /// `DefaultRedstoneWireEvaluator`: dust does not count as a block source, even through a conductor.
+    pub(crate) fn update_wire_power(&mut self, pos: BlockPos, state: u32) -> bool {
+        // shortcut: unread neighbors supply no power, reconcile their borders on load until redstone can request chunks.
+        let power = if self.has_signal(pos, false) == Some(true) {
+            15
+        } else {
+            HORIZONTAL
+                .iter()
+                .filter_map(|&direction| self.block_state(step(pos, direction)))
+                .map(wire_power)
+                .max()
+                .unwrap_or(0)
+                .saturating_sub(1)
+        };
+        if power != wire_power(state)
+            && self.set_block(
+                pos,
+                with(state, &[("power", POWER[power])]),
+                UPDATE_CLIENTS | UPDATE_KNOWN_SHAPE,
+                0,
+            )
+        {
+            self.update_wire_neighbors(pos);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// The default evaluator notifies the wire and its six neighbors in Java's HashSet order.
+    pub(crate) fn update_wire_neighbors(&mut self, pos: BlockPos) {
+        let origin = [pos.x, pos.y, pos.z];
+        let mut positions = [origin; 7];
+        for (neighbor, direction) in positions[1..].iter_mut().zip(Direction::ALL) {
+            *neighbor = direction.step(origin);
+        }
+        sort_small_block_positions(&mut positions);
+        for [x, y, z] in positions {
+            self.notify_neighbors(BlockPos { x, y, z }, None);
+        }
+    }
+
+    fn wire_outputs(&self, source: BlockPos, state: u32, to: Direction) -> bool {
+        wire_power(state) != 0
+            && match to {
+                Direction::Down => true,
+                Direction::Up => false,
+                horizontal => HORIZONTAL
+                    .into_iter()
+                    .zip(self.wire_connections(source, state, false))
+                    .any(|(direction, connected)| direction == horizontal && connected),
+            }
+    }
+
+    pub(crate) fn reconcile_redstone_edges(&mut self, pos: ChunkPos) {
+        if !matches!(
+            self.chunk(pos),
+            Some(ChunkState::Loaded(_) | ChunkState::Missing)
+        ) {
+            return;
+        }
+        for dz in -1..=1 {
+            for dx in -1..=1 {
+                if dx == 0 && dz == 0 {
+                    continue;
+                }
+                let other = ChunkPos {
+                    x: pos.x + dx,
+                    z: pos.z + dz,
+                };
+                if matches!(
+                    self.chunk(other),
+                    Some(ChunkState::Loaded(_) | ChunkState::Missing)
+                ) {
+                    self.reconcile_redstone_edge(pos, dx, dz);
+                    self.reconcile_redstone_edge(other, -dx, -dz);
+                }
+            }
+        }
+    }
+
+    fn reconcile_redstone_edge(&mut self, chunk_pos: ChunkPos, dx: i32, dz: i32) {
+        let Some(ChunkState::Loaded(chunk)) = self.chunk(chunk_pos) else {
+            return;
+        };
+        // A conductor can relay across two blocks, including diagonally through a chunk corner.
+        let width = if dx != 0 && dz != 0 { 1 } else { 2 };
+        let edge = |offset| match offset {
+            -1 => 0..width,
+            1 => 16 - width..16,
+            _ => 0..16,
+        };
+        let mut positions = Vec::new();
+        for section in &chunk.sections {
+            let y_base = i32::from(section.y) * 16;
+            let Some(blocks) = &section.section else {
+                continue;
+            };
+            if !(MIN_Y..=MAX_Y).contains(&y_base)
+                || blocks.block_states().palette().is_some_and(|palette| {
+                    !palette
+                        .iter()
+                        .any(|&state| matches!(block_states().name(state), Some(WIRE | LAMP)))
+                })
+            {
+                continue;
+            }
+            for y in 0..16 {
+                for z in edge(dz) {
+                    for x in edge(dx) {
+                        let state = blocks.block_state(x, y, z);
+                        if matches!(block_states().name(state), Some(WIRE | LAMP)) {
+                            positions.push(BlockPos {
+                                x: chunk_pos.x * 16 + x as i32,
+                                y: y_base + y as i32,
+                                z: chunk_pos.z * 16 + z as i32,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+        for pos in positions {
+            let Some(state) = self.block_state(pos) else {
+                continue;
+            };
+            match block_states().name(state) {
+                Some(WIRE) => {
+                    let new = self.wire_shape(pos, state, false);
+                    if self.set_block(pos, new, UPDATE_CLIENTS | UPDATE_KNOWN_SHAPE, 0) {
+                        self.update_wire_neighbors(pos);
+                    }
+                    if let Some(current) = self.block_state(pos)
+                        && block_states().name(current) == Some(WIRE)
+                    {
+                        self.wire_neighbor_changed(pos, current);
+                    }
+                }
+                Some(LAMP) => self.update_lamp(pos, state),
+                _ => {}
+            }
+        }
+    }
+
     /// Returns `None` when an unloaded chunk could still supply power.
-    pub(crate) fn lever_signal(&self, pos: BlockPos) -> Option<bool> {
+    pub(crate) fn has_signal(&self, pos: BlockPos, include_wire: bool) -> Option<bool> {
         let mut waiting_on_chunk = false;
         let mut block_at = |pos: BlockPos| {
             let state = self.block_state(pos);
@@ -65,10 +305,14 @@ impl World {
             let neighbor = step(pos, direction);
             block_at(neighbor).is_some_and(|state| {
                 powered_lever(state)
+                    || (include_wire && self.wire_outputs(neighbor, state, direction.opposite()))
                     || (block_behavior().is_redstone_conductor(state)
                         && Direction::ALL.into_iter().any(|side| {
-                            block_at(step(neighbor, side)).is_some_and(|lever| {
-                                powered_lever(lever) && connected_direction(lever) == Some(side)
+                            let source = step(neighbor, side);
+                            block_at(source).is_some_and(|state| {
+                                (powered_lever(state) && connected_direction(state) == Some(side))
+                                    || (include_wire
+                                        && self.wire_outputs(source, state, side.opposite()))
                             })
                         }))
             })
@@ -77,7 +321,7 @@ impl World {
     }
 
     pub(crate) fn update_lamp(&mut self, pos: BlockPos, state: u32) {
-        let powered = self.lever_signal(pos) == Some(true);
+        let powered = self.has_signal(pos, true) == Some(true);
         if powered == (property(state, "lit") == Some("true")) {
             return;
         }
@@ -97,7 +341,7 @@ impl World {
         if property(state, "lit") != Some("true") {
             return;
         }
-        match self.lever_signal(pos) {
+        match self.has_signal(pos, true) {
             Some(true) => {}
             Some(false) => {
                 self.set_block(

@@ -42,21 +42,90 @@ fn load(dir: &Path, chunks: &[ChunkPos]) -> World {
     world
 }
 
-fn compare(server: &mut Server, world: &World, lamp: BlockPos, lit: bool) {
-    let BlockPos { x, y, z } = lamp;
-    let expected = if lit { "true" } else { "false" };
+fn copy_circuit(server: &mut Server, reference: &Reference, dir: &Path) -> World {
+    server.command("tick freeze");
+    server.command("scoreboard objectives add clock dummy");
+    server.command("execute store result score expected clock run time query gametime");
+    server.command("save-all flush");
+    server.wait_for("Saved the game");
+    let harpas = reference.temp.0.join("harpas");
+    let region = |world: &Path| dimension_dir(world, "minecraft:overworld").join("region");
+    let chunks = [0, 1].map(|x| {
+        read_chunk(&region(&dir.join("world")), x, 0)
+            .unwrap()
+            .unwrap()
+    });
+    write_chunks(
+        &region(&harpas),
+        0,
+        0,
+        &[((0, 0), &chunks[0]), ((1, 0), &chunks[1])],
+    )
+    .unwrap();
+    load(&harpas, &[ChunkPos { x: 0, z: 0 }, ChunkPos { x: 1, z: 0 }])
+}
+
+fn block_spec(name: &str, properties: &[(&str, &str)]) -> String {
+    let args = properties
+        .iter()
+        .map(|(key, value)| format!("{key}={value}"))
+        .collect::<Vec<_>>()
+        .join(",");
+    format!("{name}[{args}]")
+}
+
+fn set(
+    server: &mut Server,
+    world: &mut World,
+    pos: BlockPos,
+    name: &str,
+    properties: &[(&str, &str)],
+) {
+    let BlockPos { x, y, z } = pos;
     server.command(&format!(
-        "execute if block {x} {y} {z} redstone_lamp[lit={expected}] run say lamp-matches"
+        "setblock {x} {y} {z} {}",
+        block_spec(name, properties)
     ));
-    server.wait_for("lamp-matches");
+    let state = block_states()
+        .state(name, properties.iter().copied())
+        .unwrap()
+        .0;
+    assert!(
+        world.set_block(pos, state, UPDATE_ALL, UPDATE_LIMIT),
+        "setting {pos:?} to {name}"
+    );
+}
+
+fn compare(server: &mut Server, world: &World, lamp: BlockPos, lit: bool) {
+    let lit = if lit { "true" } else { "false" };
+    compare_block(
+        server,
+        world,
+        lamp,
+        "minecraft:redstone_lamp",
+        &[("lit", lit)],
+    );
+}
+
+fn compare_block(
+    server: &mut Server,
+    world: &World,
+    pos: BlockPos,
+    name: &str,
+    props: &[(&str, &str)],
+) {
+    let BlockPos { x, y, z } = pos;
+    let spec = block_spec(name, props);
+    server.command(&format!(
+        "execute if block {x} {y} {z} {spec} run say block-matches"
+    ));
+    server.wait_for("block-matches");
     assert_eq!(
-        world.block_state(lamp),
-        Some(
-            block_states()
-                .state("minecraft:redstone_lamp", [("lit", expected)])
-                .unwrap()
-                .0
-        )
+        world.block_state(pos),
+        block_states()
+            .state(name, props.iter().copied())
+            .map(|state| state.0),
+        "block at {pos:?}, expected {spec}"
     );
 }
 
@@ -173,53 +242,13 @@ fn flat_wire_powers_a_lamp_across_a_chunk_border() {
     let mut server = start_flat(&reference, &dir);
     server.command("forceload add 7 10 24 10");
     server.command("fill 7 64 10 24 64 10 stone");
-    server.command("tick freeze");
-    server.command("scoreboard objectives add clock dummy");
-    server.command("execute store result score expected clock run time query gametime");
-    server.command("save-all flush");
-    server.wait_for("Saved the game");
+    let mut world = copy_circuit(&mut server, &reference, &dir);
     let harpas = reference.temp.0.join("harpas");
-    let region = |world: &Path| dimension_dir(world, "minecraft:overworld").join("region");
-    let chunks: Vec<_> = (0..=1)
-        .map(|x| {
-            let pos = (x, 0);
-            (
-                pos,
-                read_chunk(&region(&dir.join("world")), x, 0)
-                    .unwrap()
-                    .unwrap(),
-            )
-        })
-        .collect();
-    let refs: Vec<_> = chunks.iter().map(|(pos, chunk)| (*pos, chunk)).collect();
-    write_chunks(&region(&harpas), 0, 0, &refs).unwrap();
     let circuit_chunks = [ChunkPos { x: 0, z: 0 }, ChunkPos { x: 1, z: 0 }];
-    let mut world = load(&harpas, &circuit_chunks);
     let at = |x| BlockPos { x, y: 65, z: 10 };
     let lamp = BlockPos { y: 64, ..at(22) };
     let too_far = at(24);
     let beside_wire = BlockPos { z: 11, ..at(17) };
-    let set = |server: &mut Server,
-               world: &mut World,
-               pos: BlockPos,
-               name,
-               properties: &[(&str, &str)]| {
-        let args = properties
-            .iter()
-            .map(|(key, value)| format!("{key}={value}"))
-            .collect::<Vec<_>>()
-            .join(",");
-        let BlockPos { x, y, z } = pos;
-        server.command(&format!("setblock {x} {y} {z} {name}[{args}]"));
-        let state = block_states()
-            .state(name, properties.iter().copied())
-            .unwrap()
-            .0;
-        assert!(
-            world.set_block(pos, state, UPDATE_ALL, UPDATE_LIMIT),
-            "setting {pos:?} to {name}"
-        );
-    };
     let wire = [("east", "side"), ("west", "side")];
     let lever = |powered| [("face", "floor"), ("facing", "north"), ("powered", powered)];
     let compare_line = |server: &mut Server, world: &World, powered: bool, gap: bool| {
@@ -359,6 +388,164 @@ fn flat_wire_powers_a_lamp_across_a_chunk_border() {
         for pos in [bottom_lamp, top_lamp] {
             compare(&mut server, &world, pos, powered == "true");
         }
+    }
+    server.stop();
+}
+
+#[test]
+#[ignore = "needs Mojang's server: docs/parity.md#locally"]
+fn wire_powers_a_lamp_up_and_down_a_step() {
+    const WIRE: &str = "minecraft:redstone_wire";
+    const STRAIGHT: [&str; 4] = ["side", "none", "side", "none"];
+    const LOWER: [&str; 4] = ["side", "up", "none", "none"];
+    const UPPER: [&str; 4] = ["none", "none", "side", "side"];
+
+    let reference = Reference::required();
+    let dir = reference.temp.0.join("vanilla");
+    let mut server = start_flat(&reference, &dir);
+    server.command("forceload add 15 3 16 13");
+    server.command("fill 15 64 3 16 64 13 stone");
+    server.command("fill 16 65 3 16 65 13 stone");
+    let mut world = copy_circuit(&mut server, &reference, &dir);
+    let arms = ["north", "east", "south", "west"];
+    let compare_line = |server: &mut Server,
+                        world: &World,
+                        positions: [BlockPos; 4],
+                        shapes: [[&str; 4]; 4],
+                        powers: [u8; 4]| {
+        for ((pos, shape), power) in positions.into_iter().zip(shapes).zip(powers) {
+            let power = power.to_string();
+            let [north, east, south, west] = std::array::from_fn(|i| (arms[i], shape[i]));
+            compare_block(
+                server,
+                world,
+                pos,
+                WIRE,
+                &[north, east, south, west, ("power", &power)],
+            );
+        }
+    };
+    let mut elapsed = 0;
+    let check_turn_off = |server: &mut Server, world: &mut World, lamp, elapsed: &mut u32| {
+        compare(server, world, lamp, true);
+        for tick in 1..=4 {
+            *elapsed += 1;
+            step(server, *elapsed);
+            world.tick_scheduled();
+            compare(server, world, lamp, tick < 4);
+        }
+    };
+    for (z, climbs) in [(5, true), (11, false)] {
+        let low = BlockPos { x: 15, y: 65, z };
+        let high = BlockPos { x: 16, y: 66, z };
+        let low_end = BlockPos { z: z - 2, ..low };
+        let high_end = BlockPos { z: z + 2, ..high };
+        let cover = BlockPos { y: 66, ..low };
+        let dust = [
+            BlockPos { z: z - 1, ..low },
+            low,
+            high,
+            BlockPos { z: z + 1, ..high },
+        ];
+        let joined = [STRAIGHT, LOWER, UPPER, STRAIGHT];
+        let (lever, lamp, powered, blocked) = if climbs {
+            (low_end, high_end, [15, 14, 13, 12], [15, 14, 0, 0])
+        } else {
+            (high_end, low_end, [12, 13, 14, 15], [0, 0, 14, 15])
+        };
+        let switch = |powered| [("face", "floor"), ("facing", "north"), ("powered", powered)];
+        set(
+            &mut server,
+            &mut world,
+            lever,
+            "minecraft:lever",
+            &switch("false"),
+        );
+        set(
+            &mut server,
+            &mut world,
+            lamp,
+            "minecraft:redstone_lamp",
+            &[],
+        );
+        // Lay the two halves first, then connect them. The wire placed first must gain its diagonal arm.
+        let inner = if climbs { [1, 2] } else { [2, 1] };
+        for (i, shape) in [
+            (0, STRAIGHT),
+            (3, STRAIGHT),
+            (inner[0], STRAIGHT),
+            (inner[1], joined[inner[1]]),
+        ] {
+            let props = std::array::from_fn::<_, 4, _>(|i| (arms[i], shape[i]));
+            set(&mut server, &mut world, dust[i], WIRE, &props);
+        }
+        compare_line(&mut server, &world, dust, joined, [0; 4]);
+        set(
+            &mut server,
+            &mut world,
+            lever,
+            "minecraft:lever",
+            &switch("true"),
+        );
+        compare_line(&mut server, &world, dust, joined, powered);
+        compare(&mut server, &world, lamp, true);
+
+        set(&mut server, &mut world, cover, "minecraft:stone", &[]);
+        compare_line(&mut server, &world, dust, [STRAIGHT; 4], blocked);
+        check_turn_off(&mut server, &mut world, lamp, &mut elapsed);
+        set(&mut server, &mut world, cover, "minecraft:air", &[]);
+        compare_line(&mut server, &world, dust, joined, powered);
+        compare(&mut server, &world, lamp, true);
+
+        set(
+            &mut server,
+            &mut world,
+            lever,
+            "minecraft:lever",
+            &switch("false"),
+        );
+        compare_line(&mut server, &world, dust, joined, [0; 4]);
+        check_turn_off(&mut server, &mut world, lamp, &mut elapsed);
+
+        // A glass step keeps the same visible connection but only passes power uphill.
+        set(
+            &mut server,
+            &mut world,
+            BlockPos { y: 65, ..high },
+            "minecraft:glass",
+            &[],
+        );
+        set(
+            &mut server,
+            &mut world,
+            lever,
+            "minecraft:lever",
+            &switch("true"),
+        );
+        compare_line(
+            &mut server,
+            &world,
+            dust,
+            joined,
+            if climbs { powered } else { blocked },
+        );
+        compare(&mut server, &world, lamp, climbs);
+
+        set(
+            &mut server,
+            &mut world,
+            dust[inner[1]],
+            "minecraft:air",
+            &[],
+        );
+        let [north, east, south, west] = std::array::from_fn(|i| (arms[i], STRAIGHT[i]));
+        compare_block(
+            &mut server,
+            &world,
+            dust[inner[0]],
+            WIRE,
+            &[north, east, south, west, ("power", "14")],
+        );
     }
     server.stop();
 }

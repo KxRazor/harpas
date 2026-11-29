@@ -10,7 +10,7 @@
 //! neighbors. The shape rules of each block are those `harpas-worldgen` ports for features and structures
 //! (`ShapeUpdates`); a liquid, or a block that holds water, also schedules its fluid's tick.
 //!
-//! Not done yet: other blocks that react to their neighbors and vertical wire connections.
+//! Not done yet: other blocks that react to their neighbors.
 //! Vanilla loads a chunk that an update reaches; here a block next to an unloaded chunk keeps its shape
 //! when the update needs an unread neighbor.
 
@@ -300,8 +300,39 @@ impl World {
                     }),
                 );
             }
+            if old_name != Some(new_name) && (old_name == Some(WIRE) || new_name == WIRE) {
+                self.update_wire_corner_shapes(pos, flags, recursion - 1);
+            }
         }
         Ok(true)
+    }
+
+    /// A wire added or removed on a step also changes the arms of wires across that step.
+    fn update_wire_corner_shapes(&mut self, pos: BlockPos, flags: u32, recursion: u32) {
+        for vertical in [Direction::Down, Direction::Up] {
+            let neighbor_pos = step(pos, vertical);
+            for &direction in &UPDATE_SHAPE_ORDER[..4] {
+                let target = step(neighbor_pos, direction);
+                if self
+                    .block_state(target)
+                    .and_then(|state| block_states().name(state))
+                    == Some(WIRE)
+                    && let Some(neighbor_state) = self.block_state(neighbor_pos)
+                {
+                    self.add_and_run(
+                        target,
+                        Entry::Shape(ShapeUpdate {
+                            direction: direction.opposite(),
+                            neighbor_state,
+                            pos: target,
+                            neighbor_pos,
+                            flags,
+                            recursion,
+                        }),
+                    );
+                }
+            }
+        }
     }
 
     /// Breaks a block as vanilla's `Level.destroyBlock`: its particles and sound play, it drops its loot unless
@@ -448,7 +479,7 @@ impl World {
         let new = if name == Some(WIRE) {
             match update.direction {
                 Direction::Down if !supports_wire(update.neighbor_state) => block::removed(state),
-                Direction::Down | Direction::Up => state,
+                Direction::Down => state,
                 _ => self.wire_shape(update.pos, state, false),
             }
         } else if name == Some(CHEST) {

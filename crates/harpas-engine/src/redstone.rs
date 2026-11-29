@@ -1,4 +1,4 @@
-//! Lever power, flat redstone wiring and the four-tick turn-off delay of a redstone lamp.
+//! Lever power, redstone wiring and the four-tick turn-off delay of a redstone lamp.
 
 use harpas_core::block::block_states;
 use harpas_core::block_behavior::{Face, block_behavior};
@@ -14,11 +14,11 @@ pub(crate) const LEVER: &str = "minecraft:lever";
 pub(crate) const LAMP: &str = "minecraft:redstone_lamp";
 pub(crate) const WIRE: &str = "minecraft:redstone_wire";
 
-const HORIZONTAL: [Direction; 4] = [
-    Direction::North,
-    Direction::East,
-    Direction::South,
-    Direction::West,
+const HORIZONTAL: [(Direction, Face); 4] = [
+    (Direction::North, Face::North),
+    (Direction::East, Face::East),
+    (Direction::South, Face::South),
+    (Direction::West, Face::West),
 ];
 const POWER: [&str; 16] = [
     "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15",
@@ -57,13 +57,8 @@ fn wire_power(state: u32) -> usize {
     }
 }
 
-fn with_connections(state: u32, connected: [bool; 4]) -> u32 {
-    let mut arms = HORIZONTAL.map(|direction| (direction.name(), "none"));
-    for ((_, side), connected) in arms.iter_mut().zip(connected) {
-        if connected {
-            *side = "side";
-        }
-    }
+fn with_connections(state: u32, connections: [&str; 4]) -> u32 {
+    let arms: [_; 4] = std::array::from_fn(|i| (HORIZONTAL[i].0.name(), connections[i]));
     with(state, &arms)
 }
 
@@ -88,32 +83,67 @@ impl World {
         }
     }
 
+    fn wire_has_clear_top(&self, pos: BlockPos) -> bool {
+        !self
+            .block_state(step(pos, Direction::Up))
+            .is_some_and(|state| block_behavior().is_redstone_conductor(state))
+    }
+
     /// `RedStoneWireBlock.getConnectionState`; a new wire starts as a cross.
-    fn wire_connections(&self, pos: BlockPos, state: u32, starts_cross: bool) -> [bool; 4] {
-        // shortcut: connect only on the same level until vertical wire updates are ported.
-        let connections = HORIZONTAL.map(|direction| {
+    fn wire_connections(&self, pos: BlockPos, state: u32, starts_cross: bool) -> [&'static str; 4] {
+        let clear_top = self.wire_has_clear_top(pos);
+        let wire_at = |pos| {
+            self.block_state(pos)
+                .and_then(|state| block_states().name(state))
+                == Some(WIRE)
+        };
+        let mut connections = HORIZONTAL.map(|(direction, face)| {
             let neighbor = step(pos, direction);
-            match self.block_state(neighbor) {
-                Some(neighbor) => matches!(block_states().name(neighbor), Some(WIRE | LEVER)),
-                None if matches!(self.chunk(neighbor.chunk()), Some(ChunkState::Missing)) => false,
-                None => property(state, direction.name()) != Some("none"),
+            let Some(neighbor_state) = self.block_state(neighbor) else {
+                return if matches!(self.chunk(neighbor.chunk()), Some(ChunkState::Missing)) {
+                    "none"
+                } else {
+                    property(state, direction.name()).unwrap_or("none")
+                };
+            };
+            let behavior = block_behavior();
+            if clear_top && supports_wire(neighbor_state) && wire_at(step(neighbor, Direction::Up))
+            {
+                if behavior.is_face_sturdy(neighbor_state, face.opposite()) {
+                    "up"
+                } else {
+                    "side"
+                }
+            } else if matches!(block_states().name(neighbor_state), Some(WIRE | LEVER))
+                || (!behavior.is_redstone_conductor(neighbor_state)
+                    && wire_at(step(neighbor, Direction::Down)))
+            {
+                "side"
+            } else {
+                "none"
             }
         });
+        let [north, east, south, west] = connections.map(|side| side != "none");
         if !starts_cross
-            && !connections.contains(&true)
+            && connections == ["none"; 4]
             && HORIZONTAL
                 .iter()
-                .all(|direction| property(state, direction.name()) == Some("none"))
+                .all(|(direction, _)| property(state, direction.name()) == Some("none"))
         {
             return connections;
         }
-        let [north, east, south, west] = connections;
-        [
-            north || !(east || west),
-            east || !(north || south),
-            south || !(east || west),
-            west || !(north || south),
-        ]
+        let extend = [
+            !(east || west),
+            !(north || south),
+            !(east || west),
+            !(north || south),
+        ];
+        for (side, extend) in connections.iter_mut().zip(extend) {
+            if *side == "none" && extend {
+                *side = "side";
+            }
+        }
+        connections
     }
 
     pub(crate) fn wire_shape(&self, pos: BlockPos, state: u32, starts_cross: bool) -> u32 {
@@ -121,11 +151,12 @@ impl World {
     }
 
     pub(crate) fn toggle_wire(&mut self, pos: BlockPos, state: u32) -> bool {
-        let arms = HORIZONTAL.map(|direction| property(state, direction.name()) != Some("none"));
+        let arms =
+            HORIZONTAL.map(|(direction, _)| property(state, direction.name()) != Some("none"));
         if arms.contains(&true) && arms.contains(&false) {
             return false;
         }
-        let dot = with_connections(state, [false; 4]);
+        let dot = with_connections(state, ["none"; 4]);
         let new = self.wire_shape(pos, dot, !arms[0]);
         if self.set_block(pos, new, UPDATE_ALL, UPDATE_LIMIT) {
             self.update_wire_neighbors(pos);
@@ -153,10 +184,23 @@ impl World {
         let power = if self.has_signal(pos, false) == Some(true) {
             15
         } else {
+            let clear_top = self.wire_has_clear_top(pos);
             HORIZONTAL
                 .iter()
-                .filter_map(|&direction| self.block_state(step(pos, direction)))
-                .map(wire_power)
+                .filter_map(|&(direction, _)| {
+                    let neighbor = step(pos, direction);
+                    let state = self.block_state(neighbor)?;
+                    // Reading power from the upper wire requires a conducting step, even when its arm is visible.
+                    let diagonal = if block_behavior().is_redstone_conductor(state) {
+                        clear_top.then(|| step(neighbor, Direction::Up))
+                    } else {
+                        Some(step(neighbor, Direction::Down))
+                    };
+                    let diagonal_power = diagonal
+                        .and_then(|pos| self.block_state(pos))
+                        .map_or(0, wire_power);
+                    Some(wire_power(state).max(diagonal_power))
+                })
                 .max()
                 .unwrap_or(0)
                 .saturating_sub(1)
@@ -197,7 +241,7 @@ impl World {
                 horizontal => HORIZONTAL
                     .into_iter()
                     .zip(self.wire_connections(source, state, false))
-                    .any(|(direction, connected)| direction == horizontal && connected),
+                    .any(|((direction, _), side)| direction == horizontal && side != "none"),
             }
     }
 

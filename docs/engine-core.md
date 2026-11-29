@@ -68,11 +68,13 @@ phase applies completed chunk reads and saves, and schedules unloading; the auto
 chunk snapshots without waiting for disk. Connection and player work is implemented. In the dimension phase,
 the game time advances, then scheduled block ticks run before fluid ticks in chunks within players' views,
 up to 65,536 of each. A lever can power a redstone lamp beside it or beside the conducting block it is
-attached to. Redstone dust carries lever power along level surfaces in loaded chunks, losing one level
-per wire after the first. A powered wire can light a lamp below it or along a connected side, directly
-or through a conducting block. Players can switch isolated dust between a cross and a dot. When a
-chunk arrives, its edges and those of readable neighbors are checked for signal changes missed while
-it was absent. The lamp lights immediately and schedules a four-tick delay when power is removed.
+attached to. Redstone dust carries lever power along level surfaces and across one-block steps in loaded
+chunks, losing one level per wire after the first. A stone step passes power in both directions if there
+is no conducting block above the lower wire; a glass step only passes power uphill. A powered wire can
+light a lamp below it or along a connected side, directly or through a conducting block. Players can
+switch isolated dust between a cross and a dot. When a chunk arrives, its edges and those of readable
+neighbors are checked for signal changes missed while it was absent. The lamp lights immediately and
+schedules a four-tick delay when power is removed.
 If the signal still depends on an unloaded chunk, the lamp waits and checks again before turning off.
 The chunk stores pending ticks and preserves ticks for unsupported blocks.
 Normal furnace block entities tick after entities.

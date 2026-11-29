@@ -432,6 +432,9 @@ as shown by the parity report.
         four-tick turn-off delay are compared with vanilla (`flat_wire_powers_a_lamp_across_a_chunk_border`).
         Engine tests cover switching isolated dust between a cross and a dot, and restoring the correct
         power when an affected neighboring chunk reloads.
+  - [x] Redstone dust crosses one-block steps between loaded chunks. The wire arms, power in both directions
+        on stone and only uphill on glass, cutting and restoring the connection with a block above the lower
+        wire, and the four-tick lamp delay are compared with vanilla (`wire_powers_a_lamp_up_and_down_a_step`).
 - [ ] Items and data components, inventories and containers, crafting and smelting, loot tables.
   - [x] The item registry, item stacks, and the player's inventory menu in Creative, with its changes sent to
         the client.

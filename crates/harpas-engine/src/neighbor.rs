@@ -19,13 +19,15 @@ use std::io;
 use harpas_core::block::block_states;
 use harpas_core::block_behavior::block_behavior;
 use harpas_worldgen::BlockGetter;
-use harpas_worldgen::shape_update::{Direction, chest_shape};
+use harpas_worldgen::shape_update::{Direction, chest_shape, supports_torch};
 use log::error;
 
 use crate::block::{self, BlockPos};
 use crate::chest::CHEST;
 use crate::furnace::{FURNACE, Furnace};
-use crate::redstone::{LAMP, LEVER, WIRE, powered_lever, supports_wire};
+use crate::redstone::{
+    LAMP, LEVER, TORCH, WALL_TORCH, WIRE, powered_lever, supports_wire, torch_support,
+};
 use crate::world::{ChunkState, World};
 
 /// `Block.UPDATE_NEIGHBORS`: run neighbor updates around the change.
@@ -258,6 +260,14 @@ impl World {
         if flags & UPDATE_NEIGHBORS != 0 && old_name == Some(WIRE) && new_name != WIRE {
             self.update_wire_neighbors(pos);
         }
+        if flags & UPDATE_NEIGHBORS != 0
+            && (matches!(old_name, Some(TORCH | WALL_TORCH))
+                || matches!(new_name, TORCH | WALL_TORCH))
+        {
+            for direction in Direction::ALL {
+                self.notify_neighbors(step(pos, direction), None);
+            }
+        }
         // `onPlace`, as the chunk sets the block.
         self.liquid_changed(pos, state, delay);
         let placed_wire =
@@ -458,6 +468,7 @@ impl World {
         match block_states().name(state) {
             Some(LAMP) => self.update_lamp(pos, state),
             Some(WIRE) => self.wire_neighbor_changed(pos, state),
+            Some(kind @ (TORCH | WALL_TORCH)) => self.update_torch(pos, state, kind),
             _ if self.neighborhood_loaded(pos) => self.liquid_changed(pos, state, None),
             _ => {}
         }
@@ -472,7 +483,9 @@ impl World {
             return;
         };
         let name = block_states().name(state);
-        if !matches!(name, Some(CHEST | WIRE)) && !self.neighborhood_loaded(update.pos) {
+        if !matches!(name, Some(CHEST | WIRE | TORCH | WALL_TORCH))
+            && !self.neighborhood_loaded(update.pos)
+        {
             return;
         }
         self.fluid_shape_update(update.pos, state, update.neighbor_state);
@@ -481,6 +494,14 @@ impl World {
                 Direction::Down if !supports_wire(update.neighbor_state) => block::removed(state),
                 Direction::Down => state,
                 _ => self.wire_shape(update.pos, state, false),
+            }
+        } else if matches!(name, Some(TORCH | WALL_TORCH)) {
+            if update.direction == torch_support(state)
+                && !supports_torch(update.neighbor_state, update.direction)
+            {
+                block::removed(state)
+            } else {
+                state
             }
         } else if name == Some(CHEST) {
             // The chest rule only reads this neighbor, even at a chunk edge.

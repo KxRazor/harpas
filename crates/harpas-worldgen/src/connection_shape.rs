@@ -116,6 +116,16 @@ fn facing(state: u32) -> Option<Direction> {
     property(state, "facing").and_then(Direction::from_name)
 }
 
+/// Whether the block in `direction` from a torch can hold it on its floor or wall face.
+pub fn supports_torch(state: u32, direction: Direction) -> bool {
+    let behavior = block_behavior();
+    match direction {
+        Direction::Down => behavior.is_face_center_sturdy(state, Face::Up),
+        Direction::Up => false,
+        horizontal => behavior.is_face_sturdy(state, face(horizontal.opposite())),
+    }
+}
+
 fn name(state: u32) -> &'static str {
     block_states()
         .properties(state)
@@ -310,14 +320,12 @@ impl Connections {
                 let holds = if solid {
                     behavior.is_solid(neighbor)
                 } else {
-                    behavior.is_face_sturdy(neighbor, face(facing))
+                    supports_torch(neighbor, direction)
                 };
                 if holds { state } else { self.air }
             }
             Connecting::Torch => {
-                if direction == Direction::Down
-                    && !block_behavior().is_face_center_sturdy(neighbor, Face::Up)
-                {
+                if direction == Direction::Down && !supports_torch(neighbor, direction) {
                     self.air
                 } else {
                     state

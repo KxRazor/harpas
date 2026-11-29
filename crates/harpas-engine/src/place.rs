@@ -17,7 +17,7 @@ use harpas_core::block::block_states;
 use harpas_core::block_behavior::{Face, block_behavior};
 use harpas_core::item::items;
 use harpas_worldgen::BlockGetter;
-use harpas_worldgen::shape_update::Direction;
+use harpas_worldgen::shape_update::{Direction, supports_torch};
 
 use crate::block::{self, BlockPos};
 use crate::block_menu::Backing;
@@ -27,7 +27,7 @@ use crate::furnace::{FURNACE, Furnace};
 use crate::inventory::{self, ItemStack};
 use crate::item_data::ItemCodec;
 use crate::neighbor::step;
-use crate::redstone::{self, LAMP, LEVER, WIRE};
+use crate::redstone::{self, LAMP, LEVER, TORCH, WALL_TORCH, WIRE};
 use crate::world::World;
 use crate::{Game, neighbor, player};
 
@@ -154,10 +154,7 @@ fn placed_block(stack: &ItemStack) -> Option<u32> {
     }
     if matches!(
         name,
-        "minecraft:torch"
-            | "minecraft:soul_torch"
-            | "minecraft:copper_torch"
-            | "minecraft:redstone_torch"
+        "minecraft:torch" | "minecraft:soul_torch" | "minecraft:copper_torch"
     ) {
         return None;
     }
@@ -167,12 +164,15 @@ fn placed_block(stack: &ItemStack) -> Option<u32> {
 /// Where and against what a block is placed (`BlockPlaceContext`).
 struct Context {
     face: Direction,
+    replace_clicked: bool,
     /// Where the click hit, in the world.
     location: [f64; 3],
     /// Where the block is placed (`getClickedPos`).
     pos: BlockPos,
     /// The player's horizontal direction.
     facing: Direction,
+    yaw: f32,
+    pitch: f32,
     secondary_use: bool,
 }
 
@@ -180,6 +180,25 @@ impl Context {
     /// Whether the click was in the upper half of the block the block is placed in.
     fn upper_half(&self) -> bool {
         self.location[1] - f64::from(self.pos.y) > 0.5
+    }
+
+    /// When placing against a face, its support takes precedence over where the player is looking.
+    fn support_directions(&self) -> [Direction; 6] {
+        let (yaw_sin, yaw_cos) = self.yaw.to_radians().sin_cos();
+        let (pitch_sin, pitch_cos) = self.pitch.to_radians().sin_cos();
+        let [look_x, look_y, look_z] = [-yaw_sin * pitch_cos, -pitch_sin, yaw_cos * pitch_cos];
+        let score = |direction: Direction| {
+            let [x, y, z] = direction.offset();
+            x as f32 * look_x + y as f32 * look_y + z as f32 * look_z
+        };
+        let mut directions = Direction::ALL;
+        directions.sort_by(|&a, &b| score(b).total_cmp(&score(a)));
+        if !self.replace_clicked {
+            let support = self.face.opposite();
+            let index = directions.iter().position(|&dir| dir == support).unwrap();
+            directions[..=index].rotate_right(1);
+        }
+        directions
     }
 }
 
@@ -358,11 +377,15 @@ impl Game {
         if self.spawn_protects(index, pos) {
             return Placed::No;
         }
+        let position = self.players[index].player.position;
         let context = Context {
             face,
+            replace_clicked,
             location,
             pos,
-            facing: horizontal_direction(self.players[index].player.position.yaw),
+            facing: horizontal_direction(position.yaw),
+            yaw: position.yaw,
+            pitch: position.pitch,
             secondary_use: self.players[index].secondary_use,
         };
         let can_place = replace_clicked
@@ -393,6 +416,23 @@ impl Game {
     fn placement_state(&self, block: u32, context: &Context) -> Option<u32> {
         let states = block_states();
         let name = states.name(block)?;
+        if name == TORCH {
+            return context
+                .support_directions()
+                .into_iter()
+                .find_map(|support| {
+                    let neighbor = self.block_at(step(context.pos, support));
+                    if !supports_torch(neighbor, support) {
+                        return None;
+                    }
+                    if support == Direction::Down {
+                        Some(block)
+                    } else {
+                        let wall = states.default_state(WALL_TORCH)?;
+                        Some(with(wall, &[("facing", support.opposite().name())]))
+                    }
+                });
+        }
         let short = name.strip_prefix("minecraft:").unwrap_or(name);
         let (_, properties) = states.properties(block)?;
         let keys: Vec<&str> = properties.iter().map(|(key, _)| *key).collect();

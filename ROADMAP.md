@@ -435,6 +435,10 @@ as shown by the parity report.
   - [x] Redstone dust crosses one-block steps between loaded chunks. The wire arms, power in both directions
         on stone and only uphill on glass, cutting and restoring the connection with a block above the lower
         wire, and the four-tick lamp delay are compared with vanilla (`wire_powers_a_lamp_up_and_down_a_step`).
+  - [x] Floor and wall redstone torches invert the signal from their support after two game ticks. Dust,
+        power through the block above, loss of support and lamp timing are compared with vanilla
+        (`redstone_torches_invert_with_a_two_tick_delay`), with both pending torch ticks reloaded in Harpas.
+  - [ ] Redstone torch burnout under rapid switching.
 - [ ] Items and data components, inventories and containers, crafting and smelting, loot tables.
   - [x] The item registry, item stacks, and the player's inventory menu in Creative, with its changes sent to
         the client.

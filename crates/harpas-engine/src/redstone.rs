@@ -1,9 +1,9 @@
-//! Lever power, redstone wiring and the four-tick turn-off delay of a redstone lamp.
+//! Redstone signal sources, dust and the scheduled ticks of torches and lamps.
 
 use harpas_core::block::block_states;
 use harpas_core::block_behavior::{Face, block_behavior};
 use harpas_worldgen::java_hash::sort_small_block_positions;
-use harpas_worldgen::shape_update::Direction;
+use harpas_worldgen::shape_update::{Direction, supports_torch};
 
 use crate::block::{BlockPos, MAX_Y, MIN_Y};
 use crate::neighbor::{UPDATE_ALL, UPDATE_CLIENTS, UPDATE_KNOWN_SHAPE, UPDATE_LIMIT, step};
@@ -13,6 +13,8 @@ use crate::world::{ChunkPos, ChunkState, World};
 pub(crate) const LEVER: &str = "minecraft:lever";
 pub(crate) const LAMP: &str = "minecraft:redstone_lamp";
 pub(crate) const WIRE: &str = "minecraft:redstone_wire";
+pub(crate) const TORCH: &str = "minecraft:redstone_torch";
+pub(crate) const WALL_TORCH: &str = "minecraft:redstone_wall_torch";
 
 const HORIZONTAL: [(Direction, Face); 4] = [
     (Direction::North, Face::North),
@@ -24,8 +26,13 @@ const POWER: [&str; 16] = [
     "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15",
 ];
 
-pub(crate) fn lamp_id(id: &str) -> Option<&'static str> {
-    matches!(id, LAMP | "redstone_lamp").then_some(LAMP)
+pub(crate) fn tick_id(id: &str) -> Option<&'static str> {
+    match id {
+        LAMP | "redstone_lamp" => Some(LAMP),
+        TORCH | "redstone_torch" => Some(TORCH),
+        WALL_TORCH | "redstone_wall_torch" => Some(WALL_TORCH),
+        _ => None,
+    }
 }
 
 pub(crate) fn powered_lever(state: u32) -> bool {
@@ -45,6 +52,19 @@ fn connected_direction(state: u32) -> Option<Direction> {
 pub(crate) fn supports_wire(state: u32) -> bool {
     block_behavior().is_face_sturdy(state, Face::Up)
         || block_states().name(state) == Some("minecraft:hopper")
+}
+
+/// The direction from a redstone torch to the block it reads and attaches to.
+pub(crate) fn torch_support(state: u32) -> Direction {
+    property(state, "facing")
+        .and_then(Direction::from_name)
+        .map_or(Direction::Down, Direction::opposite)
+}
+
+fn torch_outputs(state: u32, to: Direction) -> bool {
+    matches!(block_states().name(state), Some(TORCH | WALL_TORCH))
+        && property(state, "lit") == Some("true")
+        && to != torch_support(state)
 }
 
 fn wire_power(state: u32) -> usize {
@@ -114,9 +134,11 @@ impl World {
                 } else {
                     "side"
                 }
-            } else if matches!(block_states().name(neighbor_state), Some(WIRE | LEVER))
-                || (!behavior.is_redstone_conductor(neighbor_state)
-                    && wire_at(step(neighbor, Direction::Down)))
+            } else if matches!(
+                block_states().name(neighbor_state),
+                Some(WIRE | LEVER | TORCH | WALL_TORCH)
+            ) || (!behavior.is_redstone_conductor(neighbor_state)
+                && wire_at(step(neighbor, Direction::Down)))
             {
                 "side"
             } else {
@@ -283,6 +305,12 @@ impl World {
             1 => 16 - width..16,
             _ => 0..16,
         };
+        let reacts_to_signal = |state| {
+            matches!(
+                block_states().name(state),
+                Some(WIRE | LAMP | TORCH | WALL_TORCH)
+            )
+        };
         let mut positions = Vec::new();
         for section in &chunk.sections {
             let y_base = i32::from(section.y) * 16;
@@ -290,11 +318,10 @@ impl World {
                 continue;
             };
             if !(MIN_Y..=MAX_Y).contains(&y_base)
-                || blocks.block_states().palette().is_some_and(|palette| {
-                    !palette
-                        .iter()
-                        .any(|&state| matches!(block_states().name(state), Some(WIRE | LAMP)))
-                })
+                || blocks
+                    .block_states()
+                    .palette()
+                    .is_some_and(|palette| !palette.iter().copied().any(reacts_to_signal))
             {
                 continue;
             }
@@ -302,7 +329,7 @@ impl World {
                 for z in edge(dz) {
                     for x in edge(dx) {
                         let state = blocks.block_state(x, y, z);
-                        if matches!(block_states().name(state), Some(WIRE | LAMP)) {
+                        if reacts_to_signal(state) {
                             positions.push(BlockPos {
                                 x: chunk_pos.x * 16 + x as i32,
                                 y: y_base + y as i32,
@@ -330,6 +357,19 @@ impl World {
                     }
                 }
                 Some(LAMP) => self.update_lamp(pos, state),
+                Some(kind @ (TORCH | WALL_TORCH)) => {
+                    let direction = torch_support(state);
+                    let support = step(pos, direction);
+                    if self
+                        .block_state(support)
+                        .is_some_and(|state| !supports_torch(state, direction))
+                        || matches!(self.chunk(support.chunk()), Some(ChunkState::Missing))
+                    {
+                        self.destroy_block(pos, true, UPDATE_LIMIT);
+                    } else {
+                        self.update_torch(pos, state, kind);
+                    }
+                }
                 _ => {}
             }
         }
@@ -337,6 +377,15 @@ impl World {
 
     /// Returns `None` when an unloaded chunk could still supply power.
     pub(crate) fn has_signal(&self, pos: BlockPos, include_wire: bool) -> Option<bool> {
+        self.signal_from(pos, Direction::ALL, include_wire)
+    }
+
+    fn signal_from(
+        &self,
+        pos: BlockPos,
+        directions: impl IntoIterator<Item = Direction>,
+        include_wire: bool,
+    ) -> Option<bool> {
         let mut waiting_on_chunk = false;
         let mut block_at = |pos: BlockPos| {
             let state = self.block_state(pos);
@@ -345,16 +394,19 @@ impl World {
                 && !matches!(self.chunk(pos.chunk()), Some(ChunkState::Missing));
             state
         };
-        let powered = Direction::ALL.into_iter().any(|direction| {
+        let powered = directions.into_iter().any(|direction| {
             let neighbor = step(pos, direction);
             block_at(neighbor).is_some_and(|state| {
                 powered_lever(state)
+                    || torch_outputs(state, direction.opposite())
                     || (include_wire && self.wire_outputs(neighbor, state, direction.opposite()))
                     || (block_behavior().is_redstone_conductor(state)
                         && Direction::ALL.into_iter().any(|side| {
                             let source = step(neighbor, side);
                             block_at(source).is_some_and(|state| {
                                 (powered_lever(state) && connected_direction(state) == Some(side))
+                                    || (side == Direction::Down
+                                        && torch_outputs(state, Direction::Up))
                                     || (include_wire
                                         && self.wire_outputs(source, state, side.opposite()))
                             })
@@ -377,7 +429,7 @@ impl World {
                 UPDATE_LIMIT,
             );
         } else {
-            self.schedule_lamp_tick(pos, 4);
+            self.schedule_redstone_tick(LAMP, pos, 4);
         }
     }
 
@@ -396,12 +448,30 @@ impl World {
                 );
             }
             // shortcut: retry each tick, switch to load-driven retries if waiting lamps become a hot path.
-            None => self.schedule_lamp_tick(pos, 1),
+            None => self.schedule_redstone_tick(LAMP, pos, 1),
         }
     }
 
-    fn schedule_lamp_tick(&mut self, pos: BlockPos, delay: i32) {
-        if self.block_ticks.schedule(LAMP, pos, self.game_time, delay) {
+    pub(crate) fn update_torch(&mut self, pos: BlockPos, state: u32, kind: &'static str) {
+        if self.signal_from(pos, [torch_support(state)], true)
+            == Some(property(state, "lit") == Some("true"))
+        {
+            self.schedule_redstone_tick(kind, pos, 2);
+        }
+    }
+
+    pub(crate) fn tick_torch(&mut self, pos: BlockPos, state: u32, kind: &'static str) {
+        let Some(powered) = self.signal_from(pos, [torch_support(state)], true) else {
+            self.schedule_redstone_tick(kind, pos, 1);
+            return;
+        };
+        // shortcut: torches never burn out, add the per-position toggle history for rapid clocks.
+        let lit = if powered { "false" } else { "true" };
+        self.set_block(pos, with(state, &[("lit", lit)]), UPDATE_ALL, UPDATE_LIMIT);
+    }
+
+    fn schedule_redstone_tick(&mut self, kind: &'static str, pos: BlockPos, delay: i32) {
+        if self.block_ticks.schedule(kind, pos, self.game_time, delay) {
             self.mark_changed(pos.chunk());
         }
     }

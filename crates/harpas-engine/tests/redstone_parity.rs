@@ -1,4 +1,4 @@
-//! Compare lever power, wire and lamps in a frozen vanilla world, one game tick at a time.
+//! Compare levers, torches, wire and lamps in a frozen vanilla world, one game tick at a time.
 
 #[allow(dead_code)]
 #[path = "../../harpas-worldgen/tests/reference/mod.rs"]
@@ -116,10 +116,11 @@ fn compare_block(
 ) {
     let BlockPos { x, y, z } = pos;
     let spec = block_spec(name, props);
+    let marker = format!("block-matches {x} {y} {z} {spec}");
     server.command(&format!(
-        "execute if block {x} {y} {z} {spec} run say block-matches"
+        "execute if block {x} {y} {z} {spec} run say {marker}"
     ));
-    server.wait_for("block-matches");
+    server.wait_for(&marker);
     assert_eq!(
         world.block_state(pos),
         block_states()
@@ -230,6 +231,122 @@ fn lever_lamp_delay_survives_reload() {
             drop(world);
             world = load(&harpas, &[LEVER.chunk()]);
         }
+    }
+    server.stop();
+}
+
+#[test]
+#[ignore = "needs Mojang's server: docs/parity.md#locally"]
+fn redstone_torches_invert_with_a_two_tick_delay() {
+    let reference = Reference::required();
+    let dir = reference.temp.0.join("vanilla");
+    let mut server = start_flat(&reference, &dir);
+    server.command("forceload add 7 7 18 13");
+    let floor = BlockPos { x: 7, y: 65, z: 7 };
+    let wall = BlockPos {
+        x: 16,
+        y: 65,
+        z: 12,
+    };
+    let supports = [BlockPos { y: 64, ..floor }, BlockPos { x: 15, ..wall }];
+    for (torch, support, spec) in [
+        (floor, supports[0], "redstone_torch"),
+        (wall, supports[1], "redstone_wall_torch[facing=east]"),
+    ] {
+        let BlockPos { x, y, z } = torch;
+        server.command(&format!("setblock {} {} {z} glass", support.x, support.y));
+        server.command(&format!(
+            "setblock {} {} {} lever[face=wall,facing=north,powered=true]",
+            support.x,
+            support.y,
+            z - 1
+        ));
+        server.command(&format!("setblock {x} {} {z} stone", y + 1));
+        server.command(&format!("setblock {} {} {z} stone", x + 1, y - 1));
+        server.command(&format!("setblock {} {y} {z} redstone_lamp", x + 2));
+        server.command(&format!("setblock {x} {} {} redstone_lamp", y + 1, z + 1));
+        server.command(&format!("setblock {} {y} {z} redstone_wire", x + 1));
+        server.command(&format!("setblock {x} {y} {z} {spec}"));
+    }
+    let mut world = copy_circuit(&mut server, &reference, &dir);
+    let check = |server: &mut Server, world: &World, torch_lit: bool, lamp_lit: bool| {
+        let lit = ("lit", if torch_lit { "true" } else { "false" });
+        compare_block(server, world, floor, "minecraft:redstone_torch", &[lit]);
+        compare_block(
+            server,
+            world,
+            wall,
+            "minecraft:redstone_wall_torch",
+            &[("facing", "east"), lit],
+        );
+        for torch in [floor, wall] {
+            compare_block(
+                server,
+                world,
+                BlockPos {
+                    x: torch.x + 1,
+                    ..torch
+                },
+                "minecraft:redstone_wire",
+                &[
+                    ("east", "side"),
+                    ("west", "side"),
+                    ("power", if torch_lit { "15" } else { "0" }),
+                ],
+            );
+            compare(
+                server,
+                world,
+                BlockPos {
+                    x: torch.x + 2,
+                    ..torch
+                },
+                lamp_lit,
+            );
+            // A torch strongly powers the block above it.
+            compare(
+                server,
+                world,
+                BlockPos {
+                    y: torch.y + 1,
+                    z: torch.z + 1,
+                    ..torch
+                },
+                lamp_lit,
+            );
+        }
+    };
+    check(&mut server, &world, true, true);
+    // The lever stays on. Swapping its support changes whether its output reaches the attached torch.
+    for support in supports {
+        set(&mut server, &mut world, support, "minecraft:stone", &[]);
+    }
+    check(&mut server, &world, true, true);
+    for elapsed in 1..=6 {
+        step(&mut server, elapsed);
+        world.tick_scheduled();
+        check(&mut server, &world, elapsed < 2, elapsed < 6);
+        if elapsed == 1 {
+            world.flush().unwrap();
+            drop(world);
+            world = load(
+                &reference.temp.0.join("harpas"),
+                &[floor.chunk(), wall.chunk()],
+            );
+        }
+    }
+    for support in supports {
+        set(&mut server, &mut world, support, "minecraft:glass", &[]);
+    }
+    check(&mut server, &world, false, false);
+    for elapsed in 7..=8 {
+        step(&mut server, elapsed);
+        world.tick_scheduled();
+        check(&mut server, &world, elapsed == 8, elapsed == 8);
+    }
+    for (torch, support) in [floor, wall].into_iter().zip(supports) {
+        set(&mut server, &mut world, support, "minecraft:air", &[]);
+        compare_block(&mut server, &world, torch, "minecraft:air", &[]);
     }
     server.stop();
 }

@@ -1280,7 +1280,13 @@ impl World {
             if let Some(state) = self.block_state(tick.pos)
                 && block_states().name(state) == Some(tick.kind)
             {
-                self.tick_lamp(tick.pos, state);
+                match tick.kind {
+                    crate::redstone::LAMP => self.tick_lamp(tick.pos, state),
+                    crate::redstone::TORCH | crate::redstone::WALL_TORCH => {
+                        self.tick_torch(tick.pos, state, tick.kind);
+                    }
+                    _ => unreachable!("unsupported scheduled block: {}", tick.kind),
+                }
             }
         }
         let wanted = &self.wanted_set;
@@ -1331,18 +1337,18 @@ impl World {
         use harpas_core::nbt::List;
         let pending = self.block_ticks.pack(pos, self.game_time);
         let mut entries = Vec::new();
-        let mut had_lamp = false;
+        let mut had_supported_ticks = false;
         if let Some(Nbt::List(List::Compound(original))) = chunk.rest.get("block_ticks") {
             for tick in original {
-                if matches!(tick.get("i"), Some(Nbt::String(id)) if crate::redstone::lamp_id(id).is_some())
+                if matches!(tick.get("i"), Some(Nbt::String(id)) if crate::redstone::tick_id(id).is_some())
                 {
-                    had_lamp = true;
+                    had_supported_ticks = true;
                 } else {
                     entries.push(tick.clone());
                 }
             }
         }
-        if pending.is_empty() && !had_lamp {
+        if pending.is_empty() && !had_supported_ticks {
             return None;
         }
         if let Nbt::List(List::Compound(ticks)) = ticks::write_saved(&pending, |kind| kind) {
@@ -1858,7 +1864,7 @@ impl World {
         {
             let saved = ticks::read_saved(chunk.rest.get("fluid_ticks"), FluidType::from_name);
             self.fluid_ticks.add_chunk(pos, saved, self.game_time);
-            let saved = ticks::read_saved(chunk.rest.get("block_ticks"), crate::redstone::lamp_id);
+            let saved = ticks::read_saved(chunk.rest.get("block_ticks"), crate::redstone::tick_id);
             self.block_ticks.add_chunk(pos, saved, self.game_time);
         }
         if kept {
@@ -5810,10 +5816,49 @@ mod tests {
                 ]
             )
         );
+        // The same item stands on the floor or attaches to the clicked wall, even if the floor is also sturdy.
+        let floor_torch = at(6, -51, 9);
+        place(
+            &mut game,
+            "minecraft:redstone_torch",
+            at(6, -52, 9),
+            Face::Up,
+            top,
+        );
+        assert_eq!(
+            block(&game, floor_torch),
+            state("minecraft:redstone_torch", &[("lit", "true")])
+        );
+        let wall_torch = at(7, -52, 10);
+        game.world
+            .as_mut()
+            .unwrap()
+            .set_block_state(wall_torch, state("minecraft:air", &[]));
+        place(
+            &mut game,
+            "minecraft:redstone_torch",
+            support,
+            Face::West,
+            [0.0, 0.5, 0.5],
+        );
+        assert_eq!(
+            block(&game, wall_torch),
+            state(
+                "minecraft:redstone_wall_torch",
+                &[("facing", "west"), ("lit", "true")]
+            )
+        );
         for _ in 0..4 {
             number += 1;
             tick(&mut game, number);
         }
+        assert_eq!(
+            block(&game, wall_torch),
+            state(
+                "minecraft:redstone_wall_torch",
+                &[("facing", "west"), ("lit", "false")]
+            )
+        );
         assert_eq!(block(&game, lamp), lit);
         assert_eq!(block(&game, indirect_lamp), lit);
         assert_eq!(block(&game, side_lamp), lit);

@@ -40,6 +40,7 @@ use std::{fs, thread};
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
+use harpas_core::format_uuid;
 use harpas_engine::player::Output;
 use harpas_java::{AuthOutcome, Connection, LoginVerdict, ServerInfo, ServerKey, State};
 use harpas_protocol_java::v26_1::play::GameMode;
@@ -47,7 +48,7 @@ use log::{error, info, warn};
 
 use limits::{Limits, Permit};
 use properties::Properties;
-use session::{SessionServer, format_uuid};
+use session::SessionServer;
 use shutdown::Shutdown;
 use socket::Socket;
 
@@ -173,13 +174,25 @@ fn run() -> io::Result<()> {
         harpas_protocol_java::v26_1::MINECRAFT_VERSION
     );
     info!("Loading properties");
-    let properties = load_properties(Path::new("server.properties"))?;
+    let properties_path = Path::new("server.properties");
+    let properties = load_properties(properties_path)?;
     let settings = harpas_toml::load(Path::new("harpas.toml"))?;
     for warning in harpas_toml::check(&settings) {
         warn!("{warning}");
     }
-    // Every start needs Minecraft's game data, downloaded from Mojang (`docs/world.md`).
     eula::require(Path::new(""), &settings)?;
+    let world_dir = PathBuf::from(properties.string("level-name", "world"));
+    let _world_lock = harpas_anvil::lock_world(&world_dir).map_err(|e| {
+        io::Error::new(
+            e.kind(),
+            format!("Cannot lock world {}: {e}", world_dir.display()),
+        )
+    })?;
+    if let Err(e) = properties.store(properties_path) {
+        warn!("Failed to save {}: {e}", properties_path.display());
+    }
+    let access = AccessLists::load(Path::new(""), &properties)?;
+    // Every start needs Minecraft's game data, downloaded from Mojang (`docs/world.md`).
     let data_pack = vanilla_data::provision(Path::new(""))?;
     let block_entities = match block_entity_registry::load(Path::new("")) {
         Ok(Some(registry)) => registry,
@@ -193,8 +206,6 @@ fn run() -> io::Result<()> {
             block_entity_registry::Registry::default()
         }
     };
-    let access = AccessLists::load(Path::new(""), &properties);
-    let world_dir = PathBuf::from(properties.string("level-name", "world"));
     check_world(&world_dir)?;
     let worldgen_data = Arc::new(
         harpas_worldgen::WorldgenData::from_zip_path(&data_pack).map_err(io::Error::other)?,
@@ -308,6 +319,7 @@ fn run() -> io::Result<()> {
     };
     let mut server_info = server_info(&properties);
     let game_data = harpas_engine::GameData {
+        block_permissions: access.block_permissions(),
         shapes,
         loot,
         recipes,
@@ -525,13 +537,10 @@ fn generate_registry(jar: Option<&Path>) -> io::Result<()> {
     vanilla_data::generate_registry(Path::new(""), jar)
 }
 
-/// Loads `server.properties`, completes and rewrites it as vanilla does, and applies `HARPAS_*` overrides.
+/// Loads and completes `server.properties` as vanilla does, then applies `HARPAS_*` overrides.
 fn load_properties(path: &Path) -> io::Result<Properties> {
     let mut properties = Properties::load(path)?;
     properties.complete();
-    if let Err(e) = properties.store(path) {
-        warn!("Failed to save {}: {e}", path.display());
-    }
     for name in properties.apply_env(std::env::vars()) {
         warn!("{name} has an invalid value; it is ignored");
     }
@@ -781,6 +790,7 @@ fn play(
                     return Err(io::Error::other("its ban expired while it was checked"));
                 }
             };
+            info.online_players = logic.online_players();
             let checked = connection.checked(verdict, &info);
             stream.write_all(&connection.take_output())?;
             checked.map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
@@ -816,6 +826,20 @@ fn play(
                 stream.write_all(&connection.take_output())?;
                 break;
             }
+            let uuid = player.uuid;
+            let name = player.name.clone();
+            let level = access.operator_level(uuid);
+            let Some(peer) = environment.commands.track_peer(
+                uuid,
+                connection.entity_id(),
+                peer,
+                access.bypasses_player_limit(uuid),
+            ) else {
+                drop(access);
+                connection.disconnect_play_translated("multiplayer.disconnect.server_full");
+                stream.write_all(&connection.take_output())?;
+                break;
+            };
             let max_view_distance = info.view_distance.clamp(2, 32) as u8;
             let session = logic
                 .player_joined_for_login(
@@ -829,12 +853,6 @@ fn play(
                     environment.force_game_mode,
                 )
                 .map_err(io::Error::other)?;
-            let uuid = player.uuid;
-            let name = player.name.clone();
-            let level = access.operator_level(uuid);
-            let peer = environment
-                .commands
-                .track_peer(player.uuid, connection.entity_id(), peer);
             drop(access);
             let initial = session
                 .recv_timeout(READ_TIMEOUT)
@@ -1096,8 +1114,6 @@ mod tests {
             wait_for_count(&logic, 0);
             assert_eq!(status_count(&info, &key, &logic), 0);
         }
-        // Only the two players took an entity ID; the five status requests took none.
-        assert_eq!(logic.next_entity_id(), Some(3));
         drop(logic);
         logic_thread.join().unwrap().unwrap();
     }

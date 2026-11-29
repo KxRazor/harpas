@@ -10,3 +10,16 @@ pub mod math;
 pub mod nbt;
 pub mod noise;
 pub mod random;
+
+/// A player UUID in Minecraft's lowercase, hyphenated form.
+pub fn format_uuid(uuid: u128) -> String {
+    let hex = format!("{uuid:032x}");
+    format!(
+        "{}-{}-{}-{}-{}",
+        &hex[..8],
+        &hex[8..12],
+        &hex[12..16],
+        &hex[16..20],
+        &hex[20..]
+    )
+}

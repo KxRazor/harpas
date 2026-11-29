@@ -286,7 +286,8 @@ impl Game {
                 || player.awaiting_teleport.is_some()
                 || pos.distance_squared(player.eye_position()) >= range * range
                 || !self.world.as_ref().is_some_and(|world| {
-                    world.maps.still_watched(watch)
+                    !world.spawn_protects(player.player.profile.uuid, *pos)
+                        && world.maps.still_watched(watch)
                         && match action {
                             PendingChestAction::Open(pos, _) => crate::chest::Chest::at(world, pos)
                                 .is_some_and(|chest| {

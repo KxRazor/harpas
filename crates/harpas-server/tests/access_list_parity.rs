@@ -25,8 +25,7 @@ const BANS: &str = r#"[
   {"uuid":"375aeb75-17e7-3800-bc1e-0e47a704624b","name":"Banned","created":"2026-01-01 10:00:00 +0000","source":"Server","expires":"2099-12-31 23:59:59 +0000","reason":"Griefing <&>"},
   {"uuid":"183b2027-009d-31c7-a30e-1d4c35fb324e","name":"BannedForever","created":"2026-1-1 10:0:0 +0000","source":"Server","expires":"forever","reason":"Banned by an operator."},
   {"uuid":"6b2f1f19-6458-3741-b0f1-a6ca4d6e663c","name":"Expired","created":"2026-01-01 10:00:00 +0000","source":"Server","expires":"2026-02-01 00:00:00 +0000","reason":"Old"},
-  {"uuid":"bd059e9e-6395-3397-9132-3027c6391459","name":"NoReason","created":"2026-01-01 10:00:00 GMT+01:00"},
-  {"name":"NoUuid"}
+  {"uuid":"bd059e9e-6395-3397-9132-3027c6391459","name":"NoReason","created":"2026-01-01 10:00:00 GMT+01:00"}
 ]"#;
 
 const OPS: &str = r#"[

@@ -164,11 +164,6 @@ impl Properties {
 
     /// Writes the file as vanilla does: a header, then every key in alphabetical order, in UTF-8.
     pub fn store(&self, path: &Path) -> io::Result<()> {
-        fs::write(path, self.file_text())
-    }
-
-    /// Updates the on-disk whitelist setting without writing any environment overrides to the file.
-    pub fn store_whitelist(path: &Path, enabled: bool) -> io::Result<()> {
         use std::io::Write as _;
 
         let path = match fs::canonicalize(path) {
@@ -176,18 +171,22 @@ impl Properties {
             Err(error) if error.kind() == io::ErrorKind::NotFound => path.to_path_buf(),
             Err(error) => return Err(error),
         };
-        let mut properties = Self::load(&path)?;
-        properties.complete();
-        properties
-            .values
-            .insert("white-list".into(), enabled.to_string());
-        let temporary = path.with_extension("properties.tmp");
+        let nonce = getrandom::u64().map_err(io::Error::other)?;
+        let temporary = path.with_extension(format!("properties.{nonce:016x}.tmp"));
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = options.open(&temporary)?;
         let result = (|| {
-            let mut file = fs::File::create(&temporary)?;
+            file.write_all(self.file_text().as_bytes())?;
             if let Ok(metadata) = fs::metadata(&path) {
                 file.set_permissions(metadata.permissions())?;
             }
-            file.write_all(properties.file_text().as_bytes())?;
+            file.sync_all()?;
             drop(file);
             fs::rename(&temporary, &path)
         })();
@@ -195,6 +194,16 @@ impl Properties {
             let _ = fs::remove_file(temporary);
         }
         result
+    }
+
+    /// Updates the on-disk whitelist setting without writing any environment overrides to the file.
+    pub fn store_whitelist(path: &Path, enabled: bool) -> io::Result<()> {
+        let mut properties = Self::load(path)?;
+        properties.complete();
+        properties
+            .values
+            .insert("white-list".into(), enabled.to_string());
+        properties.store(path)
     }
 
     fn file_text(&self) -> String {

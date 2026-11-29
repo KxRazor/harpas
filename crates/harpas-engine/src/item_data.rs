@@ -589,15 +589,34 @@ impl ItemCodec {
     }
 
     fn name(&self, id: i32) -> io::Result<&str> {
-        usize::try_from(id)
-            .ok()
-            .and_then(|id| self.names.get(id))
+        let index = usize::try_from(id).map_err(|_| invalid("negative component ID"))?;
+        self.names
+            .get(index)
             .filter(|name| !name.is_empty())
             .map(String::as_str)
             .ok_or_else(|| {
-                invalid(format!(
-                    "unknown component ID {id}; generate the built-in registries"
-                ))
+                io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    format!("unknown component ID {id}; generate the built-in registries"),
+                )
+            })
+    }
+
+    pub(crate) fn can_place_with_components(
+        &self,
+        stack: &ItemStack,
+        has_block_entity: bool,
+    ) -> bool {
+        stack
+            .components
+            .added
+            .iter()
+            .all(|(id, _)| match self.name(*id) {
+                Ok("minecraft:custom_name" | "minecraft:item_name") => !has_block_entity,
+                Ok(
+                    "minecraft:lore" | "minecraft:rarity" | "minecraft:enchantment_glint_override",
+                ) => true,
+                _ => false,
             })
     }
 }
@@ -645,7 +664,12 @@ fn kind(name: &str) -> io::Result<Kind> {
         "enchantments" | "stored_enchantments" => Kind::Enchantments,
         "potion_contents" => Kind::PotionContents,
         "suspicious_stew_effects" => Kind::StewEffects,
-        _ => return Err(invalid(format!("unsupported saved item component {name}"))),
+        _ => {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                format!("unsupported saved item component {name}"),
+            ));
+        }
     })
 }
 

@@ -227,6 +227,9 @@ impl Game {
         cursor: [f32; 3],
         sequence: i32,
     ) {
+        if !self.players[index].acknowledge_block_changes(sequence) {
+            return;
+        }
         let state = &self.players[index];
         let range = state.block_interaction_range() + 1.0;
         if pos.distance_squared(state.eye_position()) < range * range {
@@ -234,7 +237,10 @@ impl Game {
                 .iter()
                 .all(|c| (f64::from(*c) - 0.5).abs() < 1.000_000_1);
             if inside {
-                if pos.y <= block::MAX_Y && self.players[index].awaiting_teleport.is_none() {
+                if pos.y <= block::MAX_Y
+                    && self.players[index].awaiting_teleport.is_none()
+                    && !self.spawn_protects(index, pos)
+                {
                     self.players[index].pending_map_chest = None;
                     self.use_item_on_block(index, off_hand, pos, face, cursor);
                 }
@@ -247,7 +253,6 @@ impl Game {
                 );
             }
         }
-        self.players[index].acknowledge_block_changes(sequence);
     }
 
     /// `ServerPlayerGameMode.useItemOn`.
@@ -319,8 +324,14 @@ impl Game {
         let Some(block) = placed_block(stack) else {
             return Placed::No;
         };
-        if !stack.components.added.is_empty() {
-            // Components such as `block_state` change the placed block; they are not decoded yet.
+        let Some(world) = &self.world else {
+            return Placed::No;
+        };
+        if !stack.components.added.is_empty()
+            && !world
+                .item_codec()
+                .can_place_with_components(stack, block_behavior().has_block_entity(block))
+        {
             return Placed::No;
         }
         let face = direction(face);
@@ -336,6 +347,9 @@ impl Game {
         } else {
             step(hit, face)
         };
+        if self.spawn_protects(index, pos) {
+            return Placed::No;
+        }
         let context = Context {
             face,
             location,
@@ -537,11 +551,12 @@ impl Game {
     }
 
     /// A stack the client puts in a slot in Creative (`handleSetCreativeModeSlot`). A stack the client may not
-    /// send disconnects it, as a stack vanilla cannot read; a negative slot drops the stack. Vanilla's limit on
-    /// how fast a player drops stacks is not ported yet.
+    /// send disconnects it, as a stack vanilla cannot read; a negative slot drops the stack within the budget.
     pub(crate) fn set_creative_slot(&mut self, index: usize, slot: i16, mut stack: ItemStack) {
         let state = &mut self.players[index];
-        if state.player.profile.game_mode != player::GameMode::Creative {
+        if state.player.profile.game_mode != player::GameMode::Creative
+            || (slot < 0 && state.creative_drop_spam >= 200)
+        {
             return;
         }
         let codec = self.world.as_ref().map(World::item_codec);
@@ -551,8 +566,20 @@ impl Game {
                 .unwrap_or_else(|| ItemCodec::fallback())
                 .normalize(&mut stack)
         {
+            if error.kind() == std::io::ErrorKind::Unsupported {
+                if (1..=45).contains(&slot) {
+                    let state_id = state.inventory.next_state_id();
+                    state.send(player::Output::SetSlot {
+                        container_id: 0,
+                        state_id,
+                        slot,
+                        stack: state.inventory.slots[slot as usize].clone(),
+                    });
+                }
+                return;
+            }
             log::warn!(
-                "Refusing an unsavable Creative item from {}: {error}",
+                "Refusing an invalid Creative item from {}: {error}",
                 state.player.profile.name
             );
             state.send(player::Output::Disconnect(
@@ -573,8 +600,8 @@ impl Game {
                 stack
             };
             state.inventory.set_by_client(slot as usize, stack);
-        } else if slot < 0 {
-            // Dropped out of the Creative inventory.
+        } else if slot < 0 && !stack.is_empty() {
+            state.creative_drop_spam += 20;
             self.drop_item(index, stack);
         }
     }

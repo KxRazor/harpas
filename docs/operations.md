@@ -53,8 +53,8 @@ are intentionally not supported because they change vanilla behavior
 The four lists are loaded when the server starts, in vanilla's formats, and written back as vanilla writes them:
 `banned-players.json`, `banned-ips.json` and `ops.json` always, `whitelist.json` only when it does not exist. The
 entries come out in the order of vanilla's `HashMap`, with dates in the system's time zone and Gson's escaping,
-so the files are the same as vanilla's. Unlike vanilla, a file that cannot be read is left as it is rather than
-overwritten with what could be read of it.
+so the files are the same as vanilla's. Existing ban files that cannot be read are kept and stop startup,
+so the server never admits players with an incomplete ban list.
 
 A player who has authenticated is checked in the order of vanilla's `PlayerList.canPlayerLogin`, with its
 messages:
@@ -64,7 +64,8 @@ messages:
 2. The whitelist, when `white-list=true`: `multiplayer.disconnect.not_whitelisted`. Operators skip it.
 3. An IP ban: `multiplayer.disconnect.banned_ip.reason`. The key is the address as vanilla cuts it from
    `/address:port`, so an IPv6 address leaves only `[` and its first group, as in vanilla.
-4. `max-players`: operators with `bypassesPlayerLimit` skip it.
+4. `max-players`: operators with `bypassesPlayerLimit` skip it. A join reserves a slot before its player
+   data is loaded, so two simultaneous logins cannot take the last slot.
 
 A ban whose end has passed still matches at first, as in vanilla: the login that finds it fails without a message,
 and the expired bans of that list are dropped until the server restarts, so the player's next login goes on.
@@ -75,11 +76,15 @@ The six whitelist commands are available from the console and to Java operators 
 file. A missing file leaves the in-memory list as it was. If reading or writing fails, Harpas reports the
 error and keeps the last active list.
 
-Names are looked up case-insensitively in `usercache.json` and then through Mojang. In offline mode, a name
-that Mojang cannot resolve gets an offline UUID derived from its lowercase spelling. Connected players are
-cached under their login profiles. When the whitelist is on and `enforce-whitelist=true`, enabling it,
+In online mode, names are looked up case-insensitively in `usercache.json` and then through Mojang. Offline
+mode uses the ID of a matching offline profile or derives it from the exact spelling of a new name, like
+login does. If more than one known offline profile differs only in case, use its exact name.
+Connected players are cached under their login profiles. When the whitelist is on and `enforce-whitelist=true`, enabling it,
 removing a member or reloading it disconnects connected players outside the list, including operators.
 Operators can still log in while the whitelist is enabled.
+
+`spawn-protection` protects blocks in a square around the Overworld spawn when the operator list is nonempty.
+Operators bypass it. Breaking command, structure and jigsaw blocks requires Creative mode and operator level 2.
 
 The console and Java operators at level 3 or higher can use `ban <targets> [reason]` and `pardon <targets>`.
 The commands save `banned-players.json` before the change takes effect. A ban is permanent until pardoned,

@@ -65,6 +65,7 @@ pub struct Server {
 
 /// Time for ICE, DTLS and SCTP to open the reliable channel after the answer.
 const CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+const SEND_BUFFER: usize = 128 * 1024;
 
 impl Server {
     /// A server whose UDP socket is bound to `local`, the address put in answers as the host candidate.
@@ -92,7 +93,10 @@ impl Server {
         let offer =
             SdpOffer::from_sdp_string(offer).map_err(|e| OfferError::Invalid(e.to_string()))?;
         // ICE-lite: the server only answers connectivity checks at its known address.
-        let mut rtc = Rtc::builder().set_ice_lite(true).build(now);
+        let mut rtc = Rtc::builder()
+            .set_ice_lite(true)
+            .set_sctp_max_buffered_amount(SEND_BUFFER)
+            .build(now);
         let candidate =
             Candidate::host(self.local, "udp").map_err(|e| OfferError::Invalid(e.to_string()))?;
         rtc.add_local_candidate(candidate);
@@ -138,7 +142,8 @@ impl Server {
         }
     }
 
-    /// Sends a game batch on a peer's reliable channel. Returns false if the peer is not connected.
+    /// Queues a game batch on a peer's reliable channel. Returns false if the batch could not fit or the
+    /// channel failed. The caller can split its game data into smaller batches or retry when there is room.
     pub fn send(&mut self, peer: PeerId, batch: &[u8]) -> bool {
         let Some(peer) = self.peers.iter_mut().find(|p| p.id == peer) else {
             return false;
@@ -152,9 +157,24 @@ impl Server {
         let Some(mut channel) = peer.rtc.channel(id) else {
             return false;
         };
-        messages
-            .iter()
-            .all(|message| channel.write(true, message).unwrap_or(false))
+        // This server only writes game data to the reliable channel.
+        let size: usize = messages.iter().map(Vec::len).sum();
+        if size > SEND_BUFFER.saturating_sub(channel.buffered_amount()) {
+            return false;
+        }
+        for (index, message) in messages.iter().enumerate() {
+            let reason = match channel.write(true, message) {
+                Ok(true) => continue,
+                Ok(false) if index == 0 => return false,
+                Ok(false) => "send buffer filled during a game batch".to_owned(),
+                Err(error) => format!("cannot send a game batch: {error}"),
+            };
+            // The receiver cannot begin a new batch on this channel after a partial write.
+            peer.rtc.disconnect();
+            self.events.push_back(Event::Closed(peer.id, reason));
+            return false;
+        }
+        true
     }
 
     /// Closes a peer.

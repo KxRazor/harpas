@@ -8,6 +8,7 @@ use std::io;
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 
+use harpas_core::format_uuid as uuid_key;
 use indexmap::IndexMap;
 use jiff::civil::DateTime;
 use jiff::tz::{Offset, TimeZone};
@@ -47,6 +48,7 @@ pub struct AccessLists {
     white_list: bool,
     enforce_whitelist: bool,
     op_permission_level: i32,
+    block_permissions: harpas_engine::BlockPermissions,
     bans: StoredList<(Profile, Ban)>,
     ip_bans: StoredList<Ban>,
     ops: StoredList<(Profile, Operator)>,
@@ -67,6 +69,7 @@ impl AccessLists {
             white_list,
             enforce_whitelist: false,
             op_permission_level: 4,
+            block_permissions: Default::default(),
             bans: StoredList::new(dir.join("banned-players.json")),
             ip_bans: StoredList::new(dir.join("banned-ips.json")),
             ops: StoredList::new(dir.join("ops.json")),
@@ -76,29 +79,36 @@ impl AccessLists {
     }
 
     /// Loads the lists from `dir` and writes them back in vanilla's order: the bans and operators always,
-    /// the whitelist only if it has no file yet. Unlike vanilla, a file that cannot be read is left as it is
-    /// instead of being overwritten with what could be read of it.
-    pub fn load(dir: &Path, properties: &Properties) -> Self {
+    /// the whitelist only if it has no file yet. Existing ban files must load completely before startup.
+    pub fn load(dir: &Path, properties: &Properties) -> io::Result<Self> {
         let mut lists = Self::load_at(
             dir,
             properties.parsed("white-list", false),
             TimeZone::system(),
             Timestamp::now(),
-        );
+        )?;
         lists.enforce_whitelist = properties.parsed("enforce-whitelist", false);
         lists.op_permission_level = properties.parsed("op-permission-level", 4i32).clamp(0, 4);
-        lists
+        lists.block_permissions = harpas_engine::BlockPermissions::new(
+            properties.parsed("spawn-protection", 16i32).max(0) as u32,
+        );
+        lists.publish_operator_levels();
+        Ok(lists)
     }
 
-    fn load_at(dir: &Path, white_list: bool, zone: TimeZone, now: Timestamp) -> Self {
+    fn load_at(dir: &Path, white_list: bool, zone: TimeZone, now: Timestamp) -> io::Result<Self> {
         let mut lists = Self::new(dir, white_list, zone);
+        lists
+            .bans
+            .read(now, true)
+            .map_err(|e| io::Error::other(format!("Failed to load banned-players.json: {e}")))?;
+        lists
+            .ip_bans
+            .read(now, true)
+            .map_err(|e| io::Error::other(format!("Failed to load banned-ips.json: {e}")))?;
         let zone = &lists.zone;
-        if lists.bans.load(now, "user banlist") {
-            lists.bans.save(zone, "user banlist");
-        }
-        if lists.ip_bans.load(now, "ip banlist") {
-            lists.ip_bans.save(zone, "ip banlist");
-        }
+        lists.bans.save(zone, "user banlist");
+        lists.ip_bans.save(zone, "ip banlist");
         let ops = lists.ops.load(now, "operators list");
         let whitelist = lists.whitelist.load(now, "white-list");
         if ops {
@@ -107,7 +117,7 @@ impl AccessLists {
         if whitelist && !lists.whitelist.path.exists() {
             lists.whitelist.save(zone, "white-list");
         }
-        lists
+        Ok(lists)
     }
 
     /// The command permission level of the authenticated player.
@@ -122,11 +132,57 @@ impl AccessLists {
         self.ops.entries.contains_key(&uuid_key(uuid))
     }
 
+    pub fn block_permissions(&self) -> harpas_engine::BlockPermissions {
+        self.block_permissions.clone()
+    }
+
+    fn publish_operator_levels(&self) {
+        self.block_permissions.set_operators(
+            self.ops
+                .entries
+                .values()
+                .map(|(profile, op)| (profile.uuid, op.level)),
+        );
+    }
+
+    pub fn bypasses_player_limit(&self, uuid: u128) -> bool {
+        self.ops
+            .entries
+            .get(&uuid_key(uuid))
+            .is_some_and(|(_, op)| op.bypasses_player_limit)
+    }
+
     pub fn operator_names(&self) -> impl Iterator<Item = &str> {
         self.ops
             .entries
             .values()
             .map(|(profile, _)| profile.name.as_str())
+    }
+
+    pub fn operator_named(&self, name: &str) -> Option<Profile> {
+        self.ops
+            .entries
+            .values()
+            .map(|(profile, _)| profile)
+            .find(|profile| profile.name == name)
+            .cloned()
+    }
+
+    pub fn whitelist_member_named(&self, name: &str) -> Option<Profile> {
+        self.whitelist
+            .entries
+            .values()
+            .find(|profile| profile.name == name)
+            .cloned()
+    }
+
+    pub fn banned_player_named(&self, name: &str) -> Option<Profile> {
+        self.bans
+            .entries
+            .values()
+            .map(|(profile, _)| profile)
+            .find(|profile| profile.name == name)
+            .cloned()
     }
 
     /// Saves the new operator list before granting or revoking permissions.
@@ -160,6 +216,7 @@ impl AccessLists {
         if !changed.is_empty() {
             updated.write(&self.zone)?;
             self.ops = updated;
+            self.publish_operator_levels();
         }
         Ok(changed)
     }
@@ -307,7 +364,7 @@ impl AccessLists {
     /// A missing file leaves the list in memory. A malformed file leaves the last loaded list intact.
     pub fn reload_whitelist(&mut self) -> Result<(), String> {
         let mut updated = self.whitelist.clone();
-        updated.read(Timestamp::now())?;
+        updated.read(Timestamp::now(), false)?;
         self.whitelist = updated;
         Ok(())
     }
@@ -341,11 +398,6 @@ impl AccessLists {
         if !self.allows_whitelist_key(&key) {
             return Verdict::Refuse(format!(r#"{{"translate":"{NOT_WHITELISTED}"}}"#));
         }
-        let bypasses_player_limit = self
-            .ops
-            .entries
-            .get(&key)
-            .is_some_and(|(_, op)| op.bypasses_player_limit);
         let ip = ip_key(ip);
         if self.ip_bans.entries.contains_key(&ip) {
             self.ip_bans.remove_expired(now);
@@ -355,7 +407,7 @@ impl AccessLists {
             };
         }
         Verdict::Allow {
-            bypasses_player_limit,
+            bypasses_player_limit: self.bypasses_player_limit(uuid),
         }
     }
 
@@ -602,7 +654,7 @@ impl<E: Entry> StoredList<E> {
     /// Reads the file, which may be missing, and returns whether it could be read. `what` names the list in
     /// warnings, as vanilla does.
     fn load(&mut self, now: Timestamp, what: &str) -> bool {
-        match self.read(now) {
+        match self.read(now, false) {
             Ok(()) => true,
             Err(error) => {
                 warn!("Failed to load {what}: {error}");
@@ -611,28 +663,44 @@ impl<E: Entry> StoredList<E> {
         }
     }
 
-    fn read(&mut self, now: Timestamp) -> Result<(), String> {
+    fn read(&mut self, now: Timestamp, require_complete: bool) -> Result<(), String> {
         let bytes = match fs::read(&self.path) {
             Ok(bytes) => bytes,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                if !require_complete
+                    || fs::symlink_metadata(&self.path)
+                        .is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
+                {
+                    return Ok(());
+                }
+                return Err(error.to_string());
+            }
             Err(error) => return Err(error.to_string()),
         };
         self.entries.clear();
-        let text = String::from_utf8_lossy(&bytes);
-        if text.trim().is_empty() {
+        let text = if require_complete {
+            std::str::from_utf8(&bytes)
+                .map_err(|e| e.to_string())?
+                .into()
+        } else {
+            String::from_utf8_lossy(&bytes)
+        };
+        if !require_complete && text.trim().is_empty() {
             return Ok(());
         }
         let items = match serde_json::from_str(&text).map_err(|e| e.to_string())? {
             Value::Array(items) => items,
-            Value::Null => return Ok(()),
+            Value::Null if !require_complete => return Ok(()),
             _ => return Err("Expected a JSON array".into()),
         };
         for item in items {
             let Value::Object(object) = item else {
                 return Err(format!("Expected entry to be a JsonObject, was {item}"));
             };
-            if let Some((key, entry)) = E::read(&object, now)? {
-                self.insert(key, entry);
+            match E::read(&object, now)? {
+                Some((key, entry)) => self.insert(key, entry),
+                None if require_complete => return Err("Invalid ban entry".into()),
+                None => {}
             }
         }
         Ok(())
@@ -720,19 +788,6 @@ pub(crate) fn java_uuid(text: &str) -> Option<u128> {
     let most = (hex(a)? & 0xffff_ffff) << 32 | (hex(b)? & 0xffff) << 16 | hex(c)? & 0xffff;
     let least = (hex(d)? & 0xffff) << 48 | hex(e)? & 0xffff_ffff_ffff;
     Some(u128::from(most) << 64 | u128::from(least))
-}
-
-/// `UUID.toString`: the key of a player in every list.
-fn uuid_key(uuid: u128) -> String {
-    let hex = format!("{uuid:032x}");
-    format!(
-        "{}-{}-{}-{}-{}",
-        &hex[..8],
-        &hex[8..12],
-        &hex[12..16],
-        &hex[16..20],
-        &hex[20..]
-    )
 }
 
 /// The key of an address in `banned-ips.json`, as vanilla's `IpBanList.getIpFromAddress` cuts it from
@@ -966,7 +1021,7 @@ mod tests {
     #[test]
     fn files_are_rewritten_as_vanilla_rewrites_them() {
         let folder = vanilla_folder("rewrite");
-        AccessLists::load_at(&folder.0, true, bogota(), now());
+        AccessLists::load_at(&folder.0, true, bogota(), now()).unwrap();
         // Vanilla's `HashMap` order, its dates in the system's zone and its defaults.
         assert_eq!(
             fs::read_to_string(folder.0.join("banned-players.json")).unwrap(),
@@ -1035,7 +1090,7 @@ mod tests {
     #[test]
     fn logins_are_checked_in_vanillas_order_with_its_messages() {
         let folder = vanilla_folder("check");
-        let mut lists = AccessLists::load_at(&folder.0, true, bogota(), now());
+        let mut lists = AccessLists::load_at(&folder.0, true, bogota(), now()).unwrap();
         let check = |lists: &mut AccessLists, uuid| lists.check(uuid, LOOPBACK, now());
         let allow = |bypasses_player_limit| Verdict::Allow {
             bypasses_player_limit,
@@ -1107,20 +1162,67 @@ mod tests {
     }
 
     #[test]
-    fn unreadable_files_are_kept() {
+    fn unreadable_ban_files_stop_startup_without_rewriting_them() {
+        let folder = Folder::new("unreadable-bans");
+        for name in ["banned-players.json", "banned-ips.json"] {
+            let path = folder.0.join(name);
+            for broken in ["", "{not json", "[{}]"] {
+                fs::write(&path, broken).unwrap();
+                let error = AccessLists::load_at(&folder.0, false, bogota(), now())
+                    .err()
+                    .unwrap();
+                assert!(error.to_string().contains(name));
+                assert_eq!(fs::read_to_string(&path).unwrap(), broken);
+            }
+            fs::remove_file(path).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_dangling_ban_file_link_is_not_treated_as_a_missing_list() {
+        let folder = Folder::new("dangling-ban-link");
+        let path = folder.0.join("banned-players.json");
+        std::os::unix::fs::symlink("missing", &path).unwrap();
+        let error = AccessLists::load_at(&folder.0, false, bogota(), now())
+            .err()
+            .unwrap();
+        assert!(error.to_string().contains("banned-players.json"));
+        assert!(fs::symlink_metadata(path).unwrap().file_type().is_symlink());
+    }
+
+    #[test]
+    fn deop_prefers_the_exact_saved_name_to_a_differently_cased_cached_name() {
+        use crate::commands::{Commands, Source};
+        use crate::profiles::Profiles;
+
+        let folder = Folder::new("exact-deop");
+        let upper = harpas_java::offline_uuid("Alex");
+        let lower = harpas_java::offline_uuid("alex");
+        fs::write(folder.0.join("ops.json"), serde_json::to_vec(&[("Alex", upper), ("alex", lower)].map(|(name, uuid)| {
+            serde_json::json!({"name": name, "uuid": uuid_key(uuid), "level": 4})
+        })).unwrap()).unwrap();
+        let lists = AccessLists::load_at(&folder.0, false, bogota(), now()).unwrap();
+        let commands = Commands::new(0, 20, lists, Profiles::in_memory(false), [0.0; 3]);
+        commands.record_profile(lower, "alex".into());
+        let (logic, thread) = harpas_engine::start().unwrap();
+        commands.run(&logic, "deop Alex", Source::Console).unwrap();
+        assert!(!commands.access().is_operator(upper));
+        assert!(commands.access().is_operator(lower));
+        drop(logic);
+        thread.join().unwrap().unwrap();
+    }
+
+    #[test]
+    fn unreadable_operator_files_are_kept() {
         let folder = Folder::new("unreadable");
         let broken =
             r#"[{"uuid":"de57d176-6e35-3fb0-8026-03364c537494","name":"Listed","level":4}, 7]"#;
         fs::write(folder.0.join("ops.json"), broken).unwrap();
-        fs::write(folder.0.join("banned-ips.json"), "{not json").unwrap();
-        let mut lists = AccessLists::load_at(&folder.0, false, bogota(), now());
+        let mut lists = AccessLists::load_at(&folder.0, false, bogota(), now()).unwrap();
         assert_eq!(
             fs::read_to_string(folder.0.join("ops.json")).unwrap(),
             broken
-        );
-        assert_eq!(
-            fs::read_to_string(folder.0.join("banned-ips.json")).unwrap(),
-            "{not json"
         );
         // What was read before the bad entry is used, as in vanilla.
         assert_eq!(
@@ -1144,7 +1246,7 @@ mod tests {
     #[test]
     fn membership_is_committed_only_after_a_successful_write_or_reload() {
         let folder = Folder::new("whitelist-membership");
-        let mut lists = AccessLists::load_at(&folder.0, true, bogota(), now());
+        let mut lists = AccessLists::load_at(&folder.0, true, bogota(), now()).unwrap();
         let path = folder.0.join("whitelist.json");
         let profile = Profile {
             uuid: LISTED,
@@ -1177,7 +1279,7 @@ mod tests {
     #[test]
     fn bans_and_pardons_take_effect_only_after_saving() {
         let folder = Folder::new("player-ban-commands");
-        let mut lists = AccessLists::load_at(&folder.0, false, bogota(), now());
+        let mut lists = AccessLists::load_at(&folder.0, false, bogota(), now()).unwrap();
         let path = folder.0.join("banned-players.json");
         let blocked = path.with_extension("json.tmp");
         let profile = Profile {
@@ -1202,7 +1304,7 @@ mod tests {
         );
         assert_eq!(fs::read_to_string(&path).unwrap(), saved);
 
-        let mut reopened = AccessLists::load_at(&folder.0, false, bogota(), now());
+        let mut reopened = AccessLists::load_at(&folder.0, false, bogota(), now()).unwrap();
         fs::create_dir(&blocked).unwrap();
         assert!(reopened.change_bans(vec![profile.clone()], None).is_err());
         assert!(reopened.is_banned(LISTED));
@@ -1224,7 +1326,7 @@ mod tests {
             name: "Listed".into(),
         };
         let properties = Properties::parse("white-list=true\nop-permission-level=2\n");
-        let mut lists = AccessLists::load(&folder.0, &properties);
+        let mut lists = AccessLists::load(&folder.0, &properties).unwrap();
         let blocked = folder.0.join("ops.json.tmp");
         fs::create_dir(&blocked).unwrap();
         assert!(lists.change_operators(vec![player.clone()], true).is_err());
@@ -1246,7 +1348,7 @@ mod tests {
                 bypasses_player_limit: false
             }
         );
-        let mut reloaded = AccessLists::load(&folder.0, &properties);
+        let mut reloaded = AccessLists::load(&folder.0, &properties).unwrap();
         assert_eq!(reloaded.operator_level(LISTED), 2);
         fs::create_dir(&blocked).unwrap();
         assert!(
@@ -1262,13 +1364,17 @@ mod tests {
                 .unwrap(),
             [player]
         );
-        assert!(!AccessLists::load(&folder.0, &properties).is_operator(LISTED));
+        assert!(
+            !AccessLists::load(&folder.0, &properties)
+                .unwrap()
+                .is_operator(LISTED)
+        );
     }
 
     #[test]
     fn ip_bans_and_pardons_keep_the_active_list_on_write_failure() {
         let folder = Folder::new("ip-ban-commands");
-        let mut lists = AccessLists::load_at(&folder.0, false, bogota(), now());
+        let mut lists = AccessLists::load_at(&folder.0, false, bogota(), now()).unwrap();
         let path = folder.0.join("banned-ips.json");
         let blocked = path.with_extension("json.tmp");
         let ip = LOOPBACK.to_string();
@@ -1300,13 +1406,17 @@ mod tests {
         let path = folder.0.join("server.properties");
         let original = "white-list=false\nenforce-whitelist=true\ncustom-setting=keep\n";
         fs::write(&path, original).unwrap();
-        let mut lists = AccessLists::load(&folder.0, &Properties::load(&path).unwrap());
-        let blocked = path.with_extension("properties.tmp");
-        fs::create_dir(&blocked).unwrap();
+        let mut lists = AccessLists::load(&folder.0, &Properties::load(&path).unwrap()).unwrap();
+        let backup = path.with_extension("backup");
+        fs::rename(&path, &backup).unwrap();
+        fs::create_dir(&path).unwrap();
+        assert!(Properties::default().store(&path).is_err());
         assert!(lists.set_whitelist(true).is_err());
         assert!(lists.allows_whitelist(STRANGER));
-        assert_eq!(fs::read_to_string(&path).unwrap(), original);
-        fs::remove_dir(blocked).unwrap();
+        assert_eq!(fs::read_to_string(&backup).unwrap(), original);
+        assert_eq!(fs::read_dir(&path).unwrap().count(), 0);
+        fs::remove_dir(&path).unwrap();
+        fs::rename(backup, &path).unwrap();
 
         assert!(lists.set_whitelist(true).unwrap());
         assert!(lists.whitelist_enforced());

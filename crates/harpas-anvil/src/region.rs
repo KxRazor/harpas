@@ -151,6 +151,49 @@ fn write_chunks_with(
     chunks: &[((i32, i32), &Compound)],
     step: &mut dyn FnMut() -> io::Result<()>,
 ) -> io::Result<()> {
+    journal::complete_entity_batch(dir)?;
+    let mut journal = Journal::default();
+    stage_chunks(dir, x, z, chunks, &mut journal, step)?;
+    journal.commit(dir, x, z, step)
+}
+
+/// Writes entity chunks from any number of regions as one recoverable transaction.
+/// No other thread may read or write the folder during the transaction.
+pub fn write_entity_chunks(dir: &Path, chunks: &[((i32, i32), &Compound)]) -> io::Result<()> {
+    write_entity_chunks_with(dir, chunks, &mut || Ok(()))
+}
+
+fn write_entity_chunks_with(
+    dir: &Path,
+    chunks: &[((i32, i32), &Compound)],
+    step: &mut dyn FnMut() -> io::Result<()>,
+) -> io::Result<()> {
+    if chunks.is_empty() {
+        return Ok(());
+    }
+    journal::complete_entity_batch(dir)?;
+    let mut regions = BTreeMap::<_, Vec<_>>::new();
+    for &(pos, chunk) in chunks {
+        regions
+            .entry(region_of(pos.0, pos.1))
+            .or_default()
+            .push((pos, chunk));
+    }
+    let mut journal = Journal::default();
+    for ((x, z), chunks) in regions {
+        stage_chunks(dir, x, z, &chunks, &mut journal, step)?;
+    }
+    journal.commit_entities(dir, step)
+}
+
+fn stage_chunks(
+    dir: &Path,
+    x: i32,
+    z: i32,
+    chunks: &[((i32, i32), &Compound)],
+    journal: &mut Journal,
+    step: &mut dyn FnMut() -> io::Result<()>,
+) -> io::Result<()> {
     // A chunk given twice is written once, as given last.
     let mut new = BTreeMap::new();
     for &((chunk_x, chunk_z), chunk) in chunks {
@@ -180,7 +223,6 @@ fn write_chunks_with(
         Some(file) => file.metadata()?.len(),
         None => 0,
     };
-    let mut journal = Journal::default();
     let new_region = len == 0;
     let mut header = vec![0; 2 * SECTOR];
     let mut file = if new_region {
@@ -281,7 +323,7 @@ fn write_chunks_with(
         step()?;
         journal.stage_header(dir, name, &header)?;
     }
-    journal.commit(dir, x, z, step)
+    Ok(())
 }
 
 /// The first of `count` sectors in a row that nothing uses, which may be the end of the file.
@@ -355,6 +397,7 @@ impl Region {
     /// region interrupted after its commit is completed first, so no other thread may read or save the region
     /// meanwhile.
     pub fn open(dir: &Path, x: i32, z: i32) -> io::Result<Self> {
+        journal::complete_entity_batch(dir)?;
         journal::complete(dir, x, z)?;
         let mut region = Self {
             dir: dir.to_owned(),
@@ -518,6 +561,7 @@ impl Region {
             )));
         }
         // A previous save of this region that failed after its commit is completed before staging anew.
+        journal::complete_entity_batch(&self.dir)?;
         journal::complete(&self.dir, self.x, self.z)?;
         create_synced_dir(&self.dir)?;
         let mut journal = Journal::default();
@@ -1402,6 +1446,50 @@ mod tests {
 
             if result.is_ok() {
                 assert!(new_from.unwrap() > 0, "every stop completed the save");
+                break;
+            }
+        }
+    }
+
+    #[test]
+    fn an_interrupted_entity_batch_leaves_both_regions_old_or_both_new() {
+        let old = versioned(-1, 0, 1, false);
+        let new = [
+            ((-1, 0), versioned(-1, 0, 2, false)),
+            ((0, 0), versioned(0, 0, 2, false)),
+        ];
+        for stop in 0.. {
+            let folder = Folder::new();
+            write_chunks(&folder.0, -1, 0, &[((-1, 0), &old)]).unwrap();
+            let journal = folder.0.join(journal::ENTITY_BATCH);
+            let mut remaining = stop;
+            let mut committed = false;
+            let result = write_entity_chunks_with(&folder.0, &borrowed(&new), &mut || {
+                committed |= journal.exists();
+                if remaining == 0 {
+                    return Err(io::Error::other("crash"));
+                }
+                remaining -= 1;
+                Ok(())
+            });
+            if journal.exists() {
+                assert!(read_entity_chunk(&folder.0, -1, 0).is_err());
+                assert!(read_entity_chunk(&folder.0, 0, 0).is_err());
+            }
+            recover(&folder.0).unwrap();
+            assert_eq!(
+                read_entity_chunk(&folder.0, -1, 0).unwrap().as_ref(),
+                Some(if committed { &new[0].1 } else { &old }),
+                "source after step {stop}",
+            );
+            assert_eq!(
+                read_entity_chunk(&folder.0, 0, 0).unwrap().as_ref(),
+                committed.then_some(&new[1].1),
+                "destination after step {stop}",
+            );
+            assert_eq!(recover(&folder.0).unwrap(), Recovery::default());
+            if result.is_ok() {
+                assert!(committed);
                 break;
             }
         }

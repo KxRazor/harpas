@@ -99,13 +99,19 @@ block changes are part of gameplay work.
 
 ### Saving
 
+- The server holds the world's vanilla-compatible `session.lock` from before world preparation until it
+  finishes saving. A second process cannot open the same world for writing.
 - Saves happen when vanilla saves: the periodic autosave every 6,000 ticks [2], when chunks unload, and on
   shutdown.
 - At a save point the logic thread shares immutable **snapshots** of changed chunks with a bounded save queue,
   taking the remaining snapshots as space becomes available. A worker serializes, compresses and writes them;
   the tick does not wait for disk. Changes made while a snapshot is being written remain dirty. An unloaded
   chunk stays resident until its latest changes are saved, and shutdown waits for pending saves. A save error
-  stops the server and is reported.
+  stops the server and is reported; shutdown still attempts to save the other regions. When entity data
+  cannot be loaded, shutdown keeps the last saved entity data. Entity changes are saved independently of
+  terrain, with all dirty entity chunks in one transaction: a move or merge can cross region boundaries.
+  A write failure before the entity journal is committed keeps the previous save; after commit, startup
+  completes the whole batch before loading entities.
 - A save writes only the chunks that changed, as vanilla does, without reading or rewriting the rest of
   their region. Each chunk goes into sectors that no chunk uses, never over the chunk it replaces, and the
   region's header then points to it; the sectors of the replaced chunk are free for a later save, so a file

@@ -10,6 +10,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use harpas_anvil::{DATA_VERSION, Region, dimension_dir, write_level};
+use harpas_core::block::block_states;
+use harpas_core::chunk::{PalettedContainer, Section, Strategy};
+use harpas_core::item::items;
 use harpas_core::nbt::{Compound, List, Nbt};
 use harpas_java::{FrameReader, write_frame};
 use harpas_protocol_java::codec;
@@ -211,6 +214,34 @@ fn next_frame(client: &mut TcpStream, frames: &mut FrameReader) -> Vec<u8> {
     }
 }
 
+fn login_to_play(address: SocketAddr) -> (TcpStream, FrameReader) {
+    let mut client = login(address);
+    client
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    let mut frames = FrameReader::default();
+    assert!(matches!(
+        login::clientbound::Packet::decode(&next_frame(&mut client, &mut frames)),
+        Ok(login::clientbound::Packet::LoginSuccess(_))
+    ));
+    loop {
+        let packet =
+            configuration::clientbound::Packet::decode(&next_frame(&mut client, &mut frames))
+                .unwrap();
+        if matches!(
+            packet,
+            configuration::clientbound::Packet::FinishConfiguration(_)
+        ) {
+            break;
+        }
+    }
+    assert!(matches!(
+        play::clientbound::Packet::decode(&next_frame(&mut client, &mut frames)),
+        Ok(play::clientbound::Packet::Login(_))
+    ));
+    (client, frames)
+}
+
 #[test]
 fn incompatible_chunk_stops_the_idle_server_during_player_login() {
     if !loopback_available() {
@@ -270,22 +301,7 @@ fn server_sends_saved_block_states_over_a_real_connection() {
     chunk.insert("sections", Nbt::List(List::Compound(vec![section])));
     prepare(&folder, &chunk);
     let (_server, address) = start(&folder);
-    let mut client = login(address);
-    client
-        .set_read_timeout(Some(Duration::from_secs(10)))
-        .unwrap();
-    let mut frames = FrameReader::default();
-    assert!(matches!(
-        login::clientbound::Packet::decode(&next_frame(&mut client, &mut frames)),
-        Ok(login::clientbound::Packet::LoginSuccess(_))
-    ));
-    for _ in 0..33 {
-        configuration::clientbound::Packet::decode(&next_frame(&mut client, &mut frames)).unwrap();
-    }
-    assert!(matches!(
-        play::clientbound::Packet::decode(&next_frame(&mut client, &mut frames)),
-        Ok(play::clientbound::Packet::Login(_))
-    ));
+    let (mut client, mut frames) = login_to_play(address);
     loop {
         match play::clientbound::Packet::decode(&next_frame(&mut client, &mut frames)).unwrap() {
             play::clientbound::Packet::ChunkDataAndUpdateLight(chunk)
@@ -308,6 +324,132 @@ fn server_sends_saved_block_states_over_a_real_connection() {
             _ => {}
         }
     }
+}
+
+#[test]
+fn a_java_client_opens_a_chest_and_picks_up_its_item() {
+    if !loopback_available() {
+        return;
+    }
+    let folder = Folder::new();
+    let states = block_states();
+    let mut section = Section::new(
+        PalettedContainer::filled(Strategy::block_states(states.global_bits()), 0),
+        PalettedContainer::filled(Strategy::biomes(1), 0),
+    );
+    section.set_block_state(1, 1, 0, states.default_state("minecraft:chest").unwrap());
+    let stone = Compound::from_iter([
+        ("Slot", Nbt::Byte(0)),
+        ("id", Nbt::from("minecraft:stone")),
+        ("count", Nbt::Int(1)),
+    ]);
+    let chest = Compound::from_iter([
+        ("id", Nbt::from("minecraft:chest")),
+        ("x", Nbt::Int(1)),
+        ("y", Nbt::Int(65)),
+        ("z", Nbt::Int(0)),
+        ("Items", Nbt::List(List::Compound(vec![stone]))),
+    ]);
+    let chunk = harpas_anvil::Chunk {
+        sections: vec![harpas_anvil::ChunkSection {
+            y: 4,
+            section: Some(section),
+            rest: Compound::new(),
+        }],
+        rest: Compound::from_iter([
+            ("DataVersion", Nbt::Int(DATA_VERSION)),
+            ("xPos", Nbt::Int(0)),
+            ("zPos", Nbt::Int(0)),
+            ("Status", Nbt::from("minecraft:full")),
+            ("block_entities", Nbt::List(List::Compound(vec![chest]))),
+        ]),
+    };
+    prepare(&folder, &chunk.try_to_nbt(&["minecraft:plains"]).unwrap());
+    let (mut server, address) = start(&folder);
+    let world = folder.0.join("world");
+    assert!(harpas_anvil::lock_world(&world).is_err());
+    let (mut client, mut frames) = login_to_play(address);
+    fn send(client: &mut TcpStream, packet: impl Into<play::serverbound::Packet>) {
+        let packet = packet.into();
+        client.write_all(&frame(|buf| packet.encode(buf))).unwrap();
+    }
+    loop {
+        match play::clientbound::Packet::decode(&next_frame(&mut client, &mut frames)).unwrap() {
+            play::clientbound::Packet::SynchronizePlayerPosition(position) => {
+                send(
+                    &mut client,
+                    play::serverbound::ConfirmTeleportation {
+                        teleport_id: position.teleport_id,
+                    },
+                );
+            }
+            play::clientbound::Packet::ChunkDataAndUpdateLight(chunk)
+                if (chunk.x, chunk.z) == (0, 0) =>
+            {
+                break;
+            }
+            play::clientbound::Packet::ChunkBatchFinished(_) => {
+                send(
+                    &mut client,
+                    play::serverbound::ChunkBatchReceived {
+                        chunks_per_tick: 8.0,
+                    },
+                );
+            }
+            _ => {}
+        }
+    }
+    send(
+        &mut client,
+        play::serverbound::UseItemOn {
+            hand: play::Hand::MainHand,
+            position: play::BlockPos { x: 1, y: 65, z: 0 },
+            face: play::BlockFace::Top,
+            cursor_x: 0.5,
+            cursor_y: 1.0,
+            cursor_z: 0.5,
+            inside_block: false,
+            world_border_hit: false,
+            sequence: 1,
+        },
+    );
+    let contents = loop {
+        let packet =
+            play::clientbound::Packet::decode(&next_frame(&mut client, &mut frames)).unwrap();
+        if let play::clientbound::Packet::SetContainerContent(contents) = packet
+            && contents.window_id != 0
+        {
+            break contents;
+        }
+    };
+    let stone = items().id("minecraft:stone").unwrap() as i32;
+    assert_eq!(
+        (contents.slots[0].item, contents.slots[0].count),
+        (stone, 1)
+    );
+    send(
+        &mut client,
+        play::serverbound::ClickContainer {
+            container_id: contents.window_id,
+            state_id: contents.state_id,
+            slot: 0,
+            button: 0,
+            mode: 0,
+            changed_slots: vec![],
+            carried: None,
+        },
+    );
+    loop {
+        let packet =
+            play::clientbound::Packet::decode(&next_frame(&mut client, &mut frames)).unwrap();
+        if let play::clientbound::Packet::SetCursorItem(cursor) = packet {
+            assert_eq!((cursor.item.item, cursor.item.count), (stone, 1));
+            break;
+        }
+    }
+    drop(client);
+    stop(&mut server);
+    assert!(harpas_anvil::lock_world(&world).is_ok());
 }
 
 /// Gives the server in `folder` vanilla's data: a local test server's pack if there is one, which CI does not have,

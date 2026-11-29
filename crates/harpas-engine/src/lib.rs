@@ -32,12 +32,12 @@ pub mod worldgen;
 
 pub use maps::{MapData, MapIcon, MapIconKind};
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::io;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicI32, AtomicU32, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender, TryRecvError};
+use std::sync::{Arc, RwLock};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -332,9 +332,53 @@ pub fn start_with_world(
     start_game(with_data(world::World::open(world_dir, biomes)?, data))
 }
 
-/// The game's rules read from the vanilla data pack. A world without them still runs, without what they drive.
+/// Spawn radius and the live operator levels used for block actions.
+#[derive(Debug, Clone, Default)]
+pub struct BlockPermissions {
+    radius: u32,
+    operators: Arc<RwLock<HashMap<u128, i32>>>,
+}
+
+impl BlockPermissions {
+    /// Creates a spawn protection policy. A radius of zero disables it.
+    pub fn new(radius: u32) -> Self {
+        Self {
+            radius,
+            ..Self::default()
+        }
+    }
+
+    /// Publishes the current operator list to the game thread.
+    pub fn set_operators(&self, operators: impl IntoIterator<Item = (u128, i32)>) {
+        let operators = operators.into_iter().collect();
+        *self.operators.write().unwrap_or_else(|e| e.into_inner()) = operators;
+    }
+
+    fn protects(&self, uuid: u128, spawn: [i32; 3], pos: block::BlockPos) -> bool {
+        if self.radius == 0 || pos.x.abs_diff(spawn[0]).max(pos.z.abs_diff(spawn[2])) > self.radius
+        {
+            return false;
+        }
+        let operators = self.operators.read().unwrap_or_else(|e| e.into_inner());
+        !operators.is_empty() && !operators.contains_key(&uuid)
+    }
+
+    fn can_edit_game_master_blocks(&self, profile: &player::Profile) -> bool {
+        profile.game_mode == player::GameMode::Creative
+            && self
+                .operators
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .get(&profile.uuid)
+                .is_some_and(|&level| level >= 2)
+    }
+}
+
+/// The game's data and settings. A world can also run with the defaults.
 #[derive(Debug, Clone, Default)]
 pub struct GameData {
+    /// Which players can edit protected and administrative blocks.
+    pub block_permissions: BlockPermissions,
     /// The blocks' shape rules; without them, block changes leave their neighbors as they are.
     pub shapes: Option<Arc<ShapeUpdates>>,
     /// Loot tables for broken blocks and supported chests.
@@ -379,6 +423,7 @@ pub fn start_with_world_source(
 }
 
 fn with_data(mut world: world::World, data: GameData) -> Option<world::World> {
+    world.block_permissions = data.block_permissions;
     if let Some(shapes) = data.shapes {
         world.set_shape_updates(shapes);
     }
@@ -1078,6 +1123,7 @@ impl TickWork for Game {
                 state.check_flight();
             }
             state.tick_chat();
+            state.creative_drop_spam = state.creative_drop_spam.saturating_sub(1);
         }
         if tracking_changed {
             self.update_tracking(&moved);
@@ -1100,6 +1146,12 @@ impl TickWork for Game {
 }
 
 impl Game {
+    fn spawn_protects(&self, index: usize, pos: block::BlockPos) -> bool {
+        self.world
+            .as_ref()
+            .is_some_and(|world| world.spawn_protects(self.players[index].player.profile.uuid, pos))
+    }
+
     fn fail_world(&mut self, error: io::Error) {
         log::error!("{error}");
         self.stop(Stop::World(error));
@@ -1321,16 +1373,18 @@ impl Game {
     /// `ServerPlayerGameMode.handleBlockBreakAction`.
     ///
     /// A player in Creative breaks the block at once; one in Survival breaks it once its destroy progress is
-    /// far enough, as [`Game::tick_digging`] follows it. Spawn protection does not apply while the server has no
-    /// operators, as in vanilla, and there are none until `ops.json` is read; the world border is not checked
-    /// until it exists. Hitting a block (`BlockState.attack`, such as a note block playing) is not ported yet.
+    /// far enough, as [`Game::tick_digging`] follows it. The world border and hitting a block
+    /// (`BlockState.attack`, such as a note block playing) are not ported yet.
     fn dig(&mut self, index: usize, action: block::DigAction, pos: block::BlockPos, sequence: i32) {
+        if !self.players[index].acknowledge_block_changes(sequence) {
+            return;
+        }
         let state = &self.players[index];
         let range = state.block_interaction_range() + 1.0;
         let mode = state.player.profile.game_mode;
         if pos.distance_squared(state.eye_position()) >= range * range {
             // Too far: vanilla sends nothing back but the acknowledgement.
-        } else if pos.y > block::MAX_Y {
+        } else if pos.y > block::MAX_Y || self.spawn_protects(index, pos) {
             self.send_block(index, pos);
         } else {
             match action {
@@ -1339,7 +1393,6 @@ impl Game {
                 block::DigAction::Abort => self.abort_digging(index, pos),
             }
         }
-        self.players[index].acknowledge_block_changes(sequence);
     }
 
     fn start_digging(&mut self, index: usize, mode: player::GameMode, pos: block::BlockPos) {
@@ -1542,6 +1595,7 @@ impl Game {
     fn destroy_block(&mut self, index: usize, pos: block::BlockPos) -> bool {
         let player = &self.players[index];
         if player.is_dead()
+            || self.spawn_protects(index, pos)
             || !matches!(
                 player.player.profile.game_mode,
                 player::GameMode::Creative | player::GameMode::Survival
@@ -1556,8 +1610,11 @@ impl Game {
         let Some(state) = world.block_state(pos) else {
             return true;
         };
-        // Only operators may break these, and there are none yet.
-        if block::is_game_master_block(state) {
+        if block::is_game_master_block(state)
+            && !world
+                .block_permissions
+                .can_edit_game_master_blocks(&player.player.profile)
+        {
             world.block_changed(pos);
             return false;
         }

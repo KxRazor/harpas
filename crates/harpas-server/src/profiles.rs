@@ -6,12 +6,12 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
+use harpas_core::format_uuid;
 use indexmap::IndexMap;
 use jiff::{Span, Timestamp, ZonedDateTime};
 use serde_json::Value;
 
 use crate::access::{Profile, java_uuid, parse_date};
-use crate::session::format_uuid;
 
 const LOOKUP: &str = "https://api.mojang.com/minecraft/profile/lookup/name";
 const CACHE_LIMIT: usize = 1000;
@@ -26,9 +26,13 @@ pub struct Profiles {
 }
 
 impl Profiles {
+    pub fn online_mode(&self) -> bool {
+        self.online_mode
+    }
+
     pub fn load(dir: &Path, online_mode: bool) -> Self {
         let path = dir.join("usercache.json");
-        match Self::read(&path) {
+        match Self::read(&path, online_mode) {
             Ok(cache) => Self {
                 online_mode,
                 path: Some(path),
@@ -51,7 +55,15 @@ impl Profiles {
         }
     }
 
-    fn read(path: &Path) -> io::Result<Cache> {
+    fn key(online_mode: bool, name: &str) -> String {
+        if online_mode {
+            name.to_lowercase()
+        } else {
+            name.to_owned()
+        }
+    }
+
+    fn read(path: &Path, online_mode: bool) -> io::Result<Cache> {
         let bytes = match fs::read(path) {
             Ok(bytes) => bytes,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(IndexMap::new()),
@@ -67,26 +79,46 @@ impl Profiles {
                 let name = entry["name"].as_str()?.to_owned();
                 let uuid = java_uuid(entry["uuid"].as_str()?)?;
                 let expires = parse_date(entry["expiresOn"].as_str()?)?;
-                Some((name.to_lowercase(), (Profile { uuid, name }, expires)))
+                let online = uuid != harpas_java::offline_uuid(&name);
+                (online == online_mode).then(|| {
+                    (
+                        Self::key(online_mode, &name),
+                        (Profile { uuid, name }, expires),
+                    )
+                })
             })
             .collect())
     }
 
     pub fn resolve(&self, name: &str) -> Option<Profile> {
-        let key = name.to_lowercase();
-        if let Some(profile) = Self::cached(
-            &mut self.cache.lock().unwrap_or_else(|e| e.into_inner()),
-            &key,
-        ) {
-            return Some(profile);
+        let key = Self::key(self.online_mode, name);
+        {
+            let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(profile) = Self::cached(&mut cache, &key) {
+                return Some(profile);
+            }
+            if !self.online_mode {
+                let now = Timestamp::now();
+                let mut matches = cache.iter().filter(|(known, (_, expires))| {
+                    *expires > now && known.eq_ignore_ascii_case(name)
+                });
+                if let Some((known, _)) = matches.next() {
+                    if matches.next().is_some() {
+                        return None;
+                    }
+                    let known = known.clone();
+                    return Self::cached(&mut cache, &known);
+                }
+                let profile = Profile {
+                    uuid: harpas_java::offline_uuid(name),
+                    name: key,
+                };
+                self.insert(&mut cache, profile.clone());
+                return Some(profile);
+            }
         }
         // A cache miss may need I/O. Keep the cache unlocked so logins can register while it runs.
-        let profile = self.lookup(&key).or_else(|| {
-            (!self.online_mode).then(|| Profile {
-                uuid: harpas_java::offline_uuid(&key),
-                name: key.clone(),
-            })
-        });
+        let profile = self.lookup(&key);
         let mut cache = self.cache.lock().unwrap_or_else(|error| error.into_inner());
         if let Some(cached) = Self::cached(&mut cache, &key) {
             return Some(cached);
@@ -116,7 +148,7 @@ impl Profiles {
         let Ok(expires) = now.checked_add(Span::new().months(1)) else {
             return;
         };
-        let key = profile.name.to_lowercase();
+        let key = Self::key(self.online_mode, &profile.name);
         cache.shift_remove(&key);
         cache.insert(key, (profile, expires.timestamp()));
         if cache.len() > CACHE_LIMIT {
@@ -171,5 +203,29 @@ impl Profiles {
             uuid: u128::from_str_radix(id, 16).ok()?,
             name: json["name"].as_str()?.into(),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn offline_names_keep_their_login_uuid_and_known_spelling() {
+        let profiles = Profiles::in_memory(false);
+        let resolve = |name| profiles.resolve(name).unwrap();
+        let alex = resolve("Alex");
+        assert_eq!(alex.name, "Alex");
+        assert_eq!(alex.uuid, harpas_java::offline_uuid("Alex"));
+        assert_eq!(resolve("ALEX"), alex);
+
+        let another = Profile {
+            uuid: harpas_java::offline_uuid("alex"),
+            name: "alex".to_owned(),
+        };
+        profiles.record(another.clone());
+        assert_eq!(resolve("Alex"), alex);
+        assert_eq!(resolve("alex"), another);
+        assert!(profiles.resolve("ALEX").is_none());
     }
 }

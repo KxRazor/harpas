@@ -3,13 +3,14 @@
 //
 // The input holds the world seed, the carved chunks by "x,z" as block state IDs, the saved starts by name and the
 // cases, each a start and a target chunk. A case builds proto-chunks at carvers for the target and its eight
-// neighbors, which a generation region lets features write. Missing terrain is an error.
+// neighbors, which a generation region lets features write. Farther readable chunks are at structure starts.
 // The random source is seeded as vanilla's decoration does, from the structure's index in its step. The
 // output holds, for each case, the target's block states, the blocks written to its neighbors as [x, y, z, state]
 // and the target's block entities with full metadata.
 import java.lang.reflect.Proxy;
 import java.nio.file.Path;
 import java.util.*;
+import java.util.function.Function;
 import net.minecraft.core.*;
 import net.minecraft.core.registries.*;
 import net.minecraft.nbt.*;
@@ -51,6 +52,8 @@ public final class JigsawChunkProbe {
         var saved = input.getCompoundOrEmpty("starts");
         var results = new CompoundTag();
         var level = CappedProcessorProbe.seedLevel(seed);
+        var height = LevelHeightAccessor.create(-64, 384);
+        var factory = PalettedContainerFactory.create(registries);
         for (var value : input.getListOrEmpty("cases")) {
             var c = (CompoundTag) value;
             String name = c.getStringOr("name", "");
@@ -61,7 +64,7 @@ public final class JigsawChunkProbe {
             for (int dx = -1; dx <= 1; dx++) for (int dz = -1; dz <= 1; dz++) {
                 var at = new ChunkPos(cx + dx, cz + dz);
                 int[] blocks = carved.getIntArray(at.x() + "," + at.z()).orElseThrow(() -> new AssertionError("missing chunk " + at));
-                var proto = new ProtoChunk(at, UpgradeData.EMPTY, LevelHeightAccessor.create(-64, 384), PalettedContainerFactory.create(registries), null);
+                var proto = new ProtoChunk(at, UpgradeData.EMPTY, height, factory, null);
                 var pos = new BlockPos.MutableBlockPos();
                 for (int y = -64; y < 320; y++) for (int z = 0; z < 16; z++) for (int x = 0; x < 16; x++)
                     proto.setBlockState(pos.set(at.x() * 16 + x, y, at.z() * 16 + z), Block.stateById(blocks[((y + 64) * 16 + z) * 16 + x]), 0);
@@ -70,15 +73,21 @@ public final class JigsawChunkProbe {
                 protos.put(ChunkPos.pack(at.x(), at.z()), proto);
             }
             var center = new ChunkPos(cx, cz);
+            Function<ChunkPos, ProtoChunk> readChunk = at -> protos.computeIfAbsent(at.pack(), key -> {
+                if (!ProbeTerrain.canRead(center, at.x(), at.z()) || center.getChessboardDistance(at.x(), at.z()) <= 1)
+                    throw new AssertionError("missing jigsaw chunk " + at + " around " + center);
+                // FEATURES can read beyond the carved neighbors, where only structure starts are required.
+                var proto = new ProtoChunk(at, UpgradeData.EMPTY, height, factory, null);
+                proto.setPersistedStatus(ChunkStatus.STRUCTURE_STARTS);
+                return proto;
+            });
             var world = (WorldGenLevel) Proxy.newProxyInstance(JigsawChunkProbe.class.getClassLoader(),
                 new Class<?>[] {WorldGenLevel.class}, (proxy, method, arguments) -> {
-                    java.util.function.Function<BlockPos, ProtoChunk> chunkAt = at -> protos.get(ChunkPos.pack(at.getX() >> 4, at.getZ() >> 4));
                     return switch (method.getName()) {
                         case "getHeight" -> {
                             if (arguments == null) yield 384;
                             int x = (int) arguments[1], z = (int) arguments[2];
-                            var proto = protos.get(ChunkPos.pack(x >> 4, z >> 4));
-                            if (proto == null) throw new AssertionError("missing height at " + x + "," + z);
+                            var proto = readChunk.apply(new ChunkPos(x >> 4, z >> 4));
                             yield proto.getHeight((Heightmap.Types) arguments[0], x & 15, z & 15) + 1;
                         }
                         case "getHeightmapPos" -> {
@@ -87,10 +96,7 @@ public final class JigsawChunkProbe {
                         }
                         case "getBlockState" -> {
                             var at = (BlockPos) arguments[0];
-                            var proto = chunkAt.apply(at);
-                            if (at.getY() < -64 || at.getY() >= 320) yield Blocks.VOID_AIR.defaultBlockState();
-                            if (proto == null) throw new AssertionError("missing terrain at " + at);
-                            yield proto.getBlockState(at);
+                            yield readChunk.apply(ProbeTerrain.chunkPos(at)).getBlockState(at);
                         }
                         case "getFluidState" -> ((WorldGenLevel) proxy).getBlockState((BlockPos) arguments[0]).getFluidState();
                         case "isStateAtPosition" -> ((java.util.function.Predicate<BlockState>) arguments[1])
@@ -102,7 +108,7 @@ public final class JigsawChunkProbe {
                         case "setBlock" -> {
                             var at = ((BlockPos) arguments[0]).immutable();
                             if (!ProbeTerrain.canWrite(center, at) || at.getY() < -64 || at.getY() >= 320) yield false;
-                            var proto = chunkAt.apply(at);
+                            var proto = protos.get(ProbeTerrain.chunkPos(at).pack());
                             if (proto == null) throw new AssertionError("missing writable chunk at " + at);
                             var state = (BlockState) arguments[1];
                             var before = proto.getBlockState(at);
@@ -115,11 +121,11 @@ public final class JigsawChunkProbe {
                             var at = ((BlockPos) arguments[0]).immutable();
                             var state = ((WorldGenLevel) proxy).getBlockState(at);
                             var entity = state.hasBlockEntity()
-                                ? chunkAt.apply(at).getBlockEntities()
+                                ? readChunk.apply(ProbeTerrain.chunkPos(at)).getBlockEntities()
                                     .computeIfAbsent(at, k -> ((EntityBlock) state.getBlock()).newBlockEntity(k, state)) : null;
                             yield arguments.length == 1 ? entity : Optional.ofNullable(entity);
                         }
-                        case "getChunk" -> java.util.Objects.requireNonNull(protos.get(ProbeTerrain.requestedChunk(arguments).pack()), "missing jigsaw chunk");
+                        case "getChunk" -> readChunk.apply(ProbeTerrain.requestedChunk(arguments));
                         case "registryAccess" -> registries;
                         case "holderLookup" -> registries.lookupOrThrow((net.minecraft.resources.ResourceKey) arguments[0]);
                         case "getLevel" -> level;

@@ -486,8 +486,8 @@ fn saved_cow_walks_around_a_wall_matches_vanilla() {
     for (server, (at, saved)) in [("vanilla", vanilla), ("Harpas", harpas)] {
         assert_eq!(saved[1], HERDER_POSITION[1]);
         assert!(
-            saved[0] < 5.5,
-            "cow returned behind the wall in {server}: {saved:?}"
+            saved[0] < WALL_WEST_LIMIT,
+            "cow did not stay west of the wall in {server}: {saved:?}"
         );
         assert!(
             (saved[0] - at[0]).hypot(saved[2] - at[2]) < 0.9,
@@ -528,22 +528,22 @@ fn saved_cow_walks_down_larger_steps_matches_vanilla() {
 }
 
 fn compare_cow_descent(height: i32, landing_x: Range<f64>) {
-    let [vanilla, harpas] =
+    let [(_, vanilla_saved), (harpas_switch, harpas_saved)] =
         observe_saved_cow_following(CowCourse::StepDown(height), |port, reference| {
             lead_cow_down_step(port, reference, height, &landing_x)
         });
-    for (server, (at, saved)) in [("vanilla", vanilla), ("Harpas", harpas)] {
+    for (server, saved) in [("vanilla", vanilla_saved), ("Harpas", harpas_saved)] {
         assert_eq!(saved[1], HERDER_POSITION[1]);
-        // The landing window triggers the item switch; coasting west can take the cow past its start.
+        // The cow may move farther west between the observed landing and the save.
         assert!(
             saved[0] < landing_x.end,
             "cow was saved too close to the {height}-block ledge in {server}: {saved:?}"
         );
-        assert!(
-            (saved[0] - at[0]).hypot(saved[2] - at[2]) < 1.0,
-            "cow did not stop in {server}: switched at {at:?}, saved at {saved:?}"
-        );
     }
+    assert!(
+        (harpas_saved[0] - harpas_switch[0]).hypot(harpas_saved[2] - harpas_switch[2]) < 1.0,
+        "cow did not stop in Harpas: switched at {harpas_switch:?}, saved at {harpas_saved:?}"
+    );
 }
 
 #[test]
@@ -587,6 +587,8 @@ fn saved_cow_swims_across_a_shallow_trench_matches_vanilla() {
 
 const HERDER_POSITION: [f64; 3] = [2.5, -60.0, 1.5];
 const UPPER_HERDER_POSITION: [f64; 3] = [1.5, -59.0, 1.5];
+// The cow can touch the west face at x = 6 - 0.45; allow 0.01 for rounding.
+const WALL_WEST_LIMIT: f64 = 5.56;
 
 enum CowCourse {
     Flat,
@@ -799,7 +801,7 @@ fn lead_cow_around_wall(port: u16, reference: Option<&mut Server>) -> [f64; 3] {
             (y - cow.y).abs() < 0.001,
             "cow left the ground at {x}, {y}, {z}"
         );
-        if (5.56..7.44).contains(&x) {
+        if (WALL_WEST_LIMIT..7.44).contains(&x) {
             assert!(z >= 3.44, "cow crossed the wall at {x}, {y}, {z}");
             rounded_end = true;
         }
@@ -826,7 +828,7 @@ fn lead_cow_up_step(port: u16, reference: Option<&mut Server>) -> [f64; 3] {
 
 fn lead_cow_down_step(
     port: u16,
-    reference: Option<&mut Server>,
+    mut reference: Option<&mut Server>,
     height: i32,
     landing_x: &Range<f64>,
 ) -> [f64; 3] {
@@ -835,20 +837,22 @@ fn lead_cow_down_step(
     } else {
         "Harpas"
     };
-    let (mut client, cow) = hold_wheat(port, reference, HERDER_POSITION);
+    let (mut client, cow) = hold_wheat(port, reference.as_deref_mut(), HERDER_POSITION);
     let floor = HERDER_POSITION[1];
     assert_eq!(cow.y, floor + f64::from(height));
     let mut fell = false;
-    follow_cow_until(
+    let at = observe_cow_until(
         &mut client,
         &cow,
         &format!("cow walks down the {height}-block ledge in {server}"),
-        |[x, y, z]| {
+        |[x, y, z], on_ground| {
             assert!(y <= cow.y + 0.001, "cow jumped at {x}, {y}, {z}");
             fell |= (floor + 0.01..cow.y - 0.01).contains(&y);
-            fell && (y - floor).abs() < 0.001 && landing_x.contains(&x)
+            fell && on_ground && (y - floor).abs() < 0.001 && landing_x.contains(&x)
         },
-    )
+    );
+    finish_cow_following(&mut client, reference);
+    at
 }
 
 fn lead_cow_across_trench(port: u16, reference: Option<&mut Server>) -> [f64; 3] {
@@ -893,14 +897,18 @@ fn lead_cow_through_water(port: u16, mut reference: Option<&mut Server>) -> [f64
         },
     );
     assert!(swam, "cow did not swim across in {server}: {at:?}");
+    finish_cow_following(&mut client, reference);
+    at
+}
+
+fn finish_cow_following(client: &mut Client, reference: Option<&mut Server>) {
     if let Some(reference) = reference {
-        // Capture the successful crossing before vanilla's random stroll can move the cow.
+        // Save the observed position before vanilla can switch from following wheat to strolling.
         writeln!(reference.child.stdin.as_mut().unwrap(), "tick freeze").unwrap();
         reference.wait_for("The game is frozen");
     } else {
-        put_away_wheat(&mut client);
+        put_away_wheat(client);
     }
-    at
 }
 
 fn follow_cow_until(

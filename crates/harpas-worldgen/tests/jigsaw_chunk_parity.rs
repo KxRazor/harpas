@@ -128,8 +128,10 @@ fn jigsaw_chunks_match_vanilla() {
             }
         }
         if reference::reduced_sample() {
-            targets
-                .retain(|&(x, z)| (x - start.chunk.0).abs() <= 1 && (z - start.chunk.1).abs() <= 1);
+            // This edge of the seed-0 plains village reads beyond its carved neighbors during placement.
+            targets.retain(|&(x, z)| {
+                (x, z) == (12, 60) || (x - start.chunk.0).abs().max((z - start.chunk.1).abs()) <= 1
+            });
         }
         eprintln!(
             "{} at {:?}: {} pieces, {} chunks",

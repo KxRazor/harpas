@@ -486,8 +486,8 @@ fn saved_cow_walks_around_a_wall_matches_vanilla() {
     for (server, (at, saved)) in [("vanilla", vanilla), ("Harpas", harpas)] {
         assert_eq!(saved[1], HERDER_POSITION[1]);
         assert!(
-            saved[0] < 5.5,
-            "cow returned behind the wall in {server}: {saved:?}"
+            saved[0] < WALL_WEST_LIMIT,
+            "cow did not stay west of the wall in {server}: {saved:?}"
         );
         assert!(
             (saved[0] - at[0]).hypot(saved[2] - at[2]) < 0.9,
@@ -587,6 +587,8 @@ fn saved_cow_swims_across_a_shallow_trench_matches_vanilla() {
 
 const HERDER_POSITION: [f64; 3] = [2.5, -60.0, 1.5];
 const UPPER_HERDER_POSITION: [f64; 3] = [1.5, -59.0, 1.5];
+// The cow can touch the west face at x = 6 - 0.45; allow 0.01 for rounding.
+const WALL_WEST_LIMIT: f64 = 5.56;
 
 enum CowCourse {
     Flat,
@@ -799,7 +801,7 @@ fn lead_cow_around_wall(port: u16, reference: Option<&mut Server>) -> [f64; 3] {
             (y - cow.y).abs() < 0.001,
             "cow left the ground at {x}, {y}, {z}"
         );
-        if (5.56..7.44).contains(&x) {
+        if (WALL_WEST_LIMIT..7.44).contains(&x) {
             assert!(z >= 3.44, "cow crossed the wall at {x}, {y}, {z}");
             rounded_end = true;
         }

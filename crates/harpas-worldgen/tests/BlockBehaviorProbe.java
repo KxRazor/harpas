@@ -70,7 +70,8 @@ public final class BlockBehaviorProbe {
                     }
                     out.println(Block.getId(state) + " " + (state.isSolid() ? 1 : 0) + " " + (state.canBeReplaced() ? 1 : 0)
                         + " " + (state.liquid() ? 1 : 0) + " " + (state.blocksMotion() ? 1 : 0) + " " + sturdy
-                        + " " + (state.isSolidRender() ? 1 : 0) + " " + (state.hasBlockEntity() ? 1 : 0) + " " + occlusion);
+                        + " " + (state.isSolidRender() ? 1 : 0) + " " + (state.hasBlockEntity() ? 1 : 0) + " " + occlusion
+                        + " " + (state.isRedstoneConductor(EmptyBlockGetter.INSTANCE, BlockPos.ZERO) ? 1 : 0));
                 }
             }
             // One state for each distinct face on each side, the first in registry order.

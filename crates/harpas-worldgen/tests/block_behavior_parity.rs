@@ -1,5 +1,5 @@
 //! Compares every block state's solid, replaceable, liquid and motion-blocking flags, the full and center
-//! support and occlusion of each face, the solid render flag and whether the block has a block entity with vanilla's,
+//! support and occlusion of each face, solid render, block entities and redstone conduction with vanilla's,
 //! then the faces each state occludes light with and whether light passes between every pair of distinct faces.
 mod reference;
 
@@ -44,6 +44,7 @@ fn block_behavior_matches_vanilla() {
             solid_render,
             block_entity,
             occlusion,
+            conductor,
         ] = fields.as_slice()
         else {
             panic!("malformed line {line}");
@@ -64,6 +65,7 @@ fn block_behavior_matches_vanilla() {
             Face::ALL.iter().fold(0, |bits, &face| {
                 bits | u32::from(behavior.is_occlusion_face_full(id, face)) << face as u32
             }),
+            u32::from(behavior.is_redstone_conductor(id)),
         );
         let expected = (
             solid,
@@ -74,6 +76,7 @@ fn block_behavior_matches_vanilla() {
             solid_render,
             block_entity,
             occlusion,
+            conductor,
         );
         if actual != expected {
             mismatches.push(format!(
@@ -87,7 +90,7 @@ fn block_behavior_matches_vanilla() {
     assert_eq!(compared, states.len(), "every block state");
     assert!(
         mismatches.is_empty(),
-        "{} of {compared} states differ (solid, replaceable, liquid, blocks motion, sturdy faces, solid render, block entity, occlusion faces):\n{}",
+        "{} of {compared} states differ (solid, replaceable, liquid, blocks motion, sturdy faces, solid render, block entity, occlusion faces, redstone conductor):\n{}",
         mismatches.len(),
         mismatches[..mismatches.len().min(30)].join("\n")
     );

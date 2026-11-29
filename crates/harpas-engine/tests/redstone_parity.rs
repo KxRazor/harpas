@@ -1,4 +1,4 @@
-//! Compare a lever next to a lamp in a frozen vanilla world, one game tick at a time.
+//! Compare direct and indirect lever power in a frozen vanilla world, one game tick at a time.
 
 #[allow(dead_code)]
 #[path = "../../harpas-worldgen/tests/reference/mod.rs"]
@@ -17,6 +17,9 @@ use reference::{Reference, Server};
 
 const LEVER: BlockPos = BlockPos { x: 7, y: 65, z: 7 };
 const LAMP: BlockPos = BlockPos { x: 8, ..LEVER };
+const SUPPORT: BlockPos = BlockPos { x: 11, y: 64, z: 7 };
+const SUPPORTED_LEVER: BlockPos = BlockPos { y: 65, ..SUPPORT };
+const INDIRECT_LAMP: BlockPos = BlockPos { x: 12, ..SUPPORT };
 
 fn load(dir: &Path) -> World {
     let mut world = World::open(dir, &["minecraft:plains"]).unwrap();
@@ -29,14 +32,15 @@ fn load(dir: &Path) -> World {
     world
 }
 
-fn compare(server: &mut Server, world: &World, lit: bool) {
+fn compare(server: &mut Server, world: &World, lamp: BlockPos, lit: bool) {
+    let BlockPos { x, y, z } = lamp;
     let expected = if lit { "true" } else { "false" };
     server.command(&format!(
-        "execute if block 8 65 7 redstone_lamp[lit={expected}] run say lamp-matches"
+        "execute if block {x} {y} {z} redstone_lamp[lit={expected}] run say lamp-matches"
     ));
     server.wait_for("lamp-matches");
     assert_eq!(
-        world.block_state(LAMP),
+        world.block_state(lamp),
         Some(
             block_states()
                 .state("minecraft:redstone_lamp", [("lit", expected)])
@@ -80,6 +84,9 @@ fn lever_lamp_delay_survives_reload() {
     server.command("setblock 7 64 7 stone");
     server.command("setblock 8 65 7 redstone_lamp");
     server.command("setblock 7 65 7 lever[face=floor,facing=north,powered=false]");
+    server.command("setblock 11 64 7 glass");
+    server.command("setblock 12 64 7 redstone_lamp");
+    server.command("setblock 11 65 7 lever[face=floor,facing=north,powered=true]");
     server.command("tick freeze");
     server.command("scoreboard objectives add clock dummy");
     server.command("execute store result score expected clock run time query gametime");
@@ -92,12 +99,27 @@ fn lever_lamp_delay_survives_reload() {
     let harpas = reference.temp.0.join("harpas");
     write_chunks(&region(&harpas), 0, 0, &[((0, 0), &chunk)]).unwrap();
     let mut world = load(&harpas);
-    compare(&mut server, &world, false);
+    compare(&mut server, &world, LAMP, false);
+
+    let states = block_states();
+    let stone = states.default_state("minecraft:stone").unwrap();
+    // Neither the glass support nor the stone beside the lever should relay its power.
+    server.command("setblock 12 65 7 stone");
+    let neighbor = BlockPos {
+        y: 65,
+        ..INDIRECT_LAMP
+    };
+    assert!(world.set_block(neighbor, stone, UPDATE_ALL, UPDATE_LIMIT));
+    compare(&mut server, &world, INDIRECT_LAMP, false);
+
+    server.command("setblock 11 64 7 stone");
+    assert!(world.set_block(SUPPORT, stone, UPDATE_ALL, UPDATE_LIMIT));
+    compare(&mut server, &world, INDIRECT_LAMP, true);
     for powered in ["true", "false"] {
         server.command(&format!(
             "setblock 7 65 7 lever[face=floor,facing=north,powered={powered}]"
         ));
-        let state = block_states()
+        let state = states
             .state(
                 "minecraft:lever",
                 [("face", "floor"), ("facing", "north"), ("powered", powered)],
@@ -105,12 +127,18 @@ fn lever_lamp_delay_survives_reload() {
             .unwrap()
             .0;
         assert!(world.set_block(LEVER, state, UPDATE_ALL, UPDATE_LIMIT));
-        compare(&mut server, &world, true);
+        compare(&mut server, &world, LAMP, true);
     }
+    server.command("setblock 11 65 7 air");
+    let air = states.default_state("minecraft:air").unwrap();
+    assert!(world.set_block(SUPPORTED_LEVER, air, UPDATE_ALL, UPDATE_LIMIT));
+    compare(&mut server, &world, INDIRECT_LAMP, true);
+
     for elapsed in 1..=4 {
         step(&mut server, elapsed);
         world.tick_scheduled();
-        compare(&mut server, &world, elapsed < 4);
+        compare(&mut server, &world, LAMP, elapsed < 4);
+        compare(&mut server, &world, INDIRECT_LAMP, elapsed < 4);
         if elapsed == 1 {
             server.command("save-all flush");
             server.wait_for("Saved the game");

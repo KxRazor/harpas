@@ -5399,11 +5399,27 @@ mod tests {
         );
         assert_eq!(block(&game, at(11, -51, 6)), state("minecraft:air", &[]));
 
-        // A floor lever consumes the click even with a lamp in hand. Placing the lamp beside an
-        // already powered lever lights it, and restoring power cancels the pending turn-off.
+        // A floor lever powers a lamp beside its support and consumes the click even with a lamp in hand.
         let lever = at(8, -51, 10);
+        let support = at(8, -52, 10);
+        let indirect_lamp = at(9, -52, 10);
         let lamp = at(9, -51, 10);
-        place(&mut game, "minecraft:lever", at(8, -52, 10), Face::Up, top);
+        game.world
+            .as_mut()
+            .unwrap()
+            .set_block_state(indirect_lamp, state("minecraft:air", &[]));
+        place(
+            &mut game,
+            "minecraft:redstone_lamp",
+            support,
+            Face::East,
+            [1.0, 0.5, 0.5],
+        );
+        assert_eq!(
+            block(&game, indirect_lamp),
+            state("minecraft:redstone_lamp", &[("lit", "false")])
+        );
+        place(&mut game, "minecraft:lever", support, Face::Up, top);
         assert_eq!(
             block(&game, lever),
             state(
@@ -5413,6 +5429,9 @@ mod tests {
         );
         place(&mut game, "minecraft:redstone_lamp", lever, Face::Up, top);
         assert_eq!(block(&game, at(8, -50, 10)), state("minecraft:air", &[]));
+        let lit = state("minecraft:redstone_lamp", &[("lit", "true")]);
+        assert_eq!(block(&game, indirect_lamp), lit);
+        // A lamp placed beside an already powered lever lights immediately.
         place(
             &mut game,
             "minecraft:redstone_lamp",
@@ -5420,22 +5439,25 @@ mod tests {
             Face::Up,
             top,
         );
-        let lit = state("minecraft:redstone_lamp", &[("lit", "true")]);
         assert_eq!(block(&game, lamp), lit);
         place(&mut game, "minecraft:redstone_lamp", lever, Face::Up, top);
-        assert!(
-            game.world
-                .as_ref()
-                .unwrap()
-                .block_ticks
-                .has_scheduled(crate::redstone::LAMP, lamp)
-        );
+        for pos in [lamp, indirect_lamp] {
+            assert!(
+                game.world
+                    .as_ref()
+                    .unwrap()
+                    .block_ticks
+                    .has_scheduled(crate::redstone::LAMP, pos)
+            );
+        }
+        // Restoring power before the scheduled tick keeps both lamps lit.
         place(&mut game, "minecraft:redstone_lamp", lever, Face::Up, top);
         for _ in 0..4 {
             number += 1;
             tick(&mut game, number);
         }
         assert_eq!(block(&game, lamp), lit);
+        assert_eq!(block(&game, indirect_lamp), lit);
 
         // In Survival the stack goes down by one, and the client is told at the player's next tick.
         game.players[0].player.profile.game_mode = GameMode::Survival;

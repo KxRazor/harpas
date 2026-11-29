@@ -10,10 +10,10 @@
 //! neighbors. The shape rules of each block are those `harpas-worldgen` ports for features and structures
 //! (`ShapeUpdates`); a liquid, or a block that holds water, also schedules its fluid's tick.
 //!
-//! Not done yet: the blocks other than liquids and lamps that react to their neighbors, including other redstone components, the indirect
-//! shape updates of redstone wire, `onPlace` for blocks other than liquids, `affectNeighborsAfterRemoval`, and
-//! drops. Vanilla loads a chunk that an update reaches; here a block next to a chunk that is not loaded keeps its
-//! shape, so that it is never broken for missing support the server has not read.
+//! Not done yet: other blocks that react to their neighbors, the indirect shape updates of redstone wire,
+//! `onPlace` for blocks other than liquids, `affectNeighborsAfterRemoval` for blocks other than levers, and
+//! drops. Vanilla loads a chunk that an update reaches; here a block next to a chunk that is not loaded
+//! keeps its shape, so that it is never broken for missing support the server has not read.
 
 use std::io;
 
@@ -26,6 +26,7 @@ use log::error;
 use crate::block::{self, BlockPos};
 use crate::chest::CHEST;
 use crate::furnace::{FURNACE, Furnace};
+use crate::redstone::{LAMP, LEVER, powered_lever};
 use crate::world::{ChunkState, World};
 
 /// `Block.UPDATE_NEIGHBORS`: run neighbor updates around the change.
@@ -121,7 +122,7 @@ impl BlockGetter for Blocks<'_> {
     }
 }
 
-fn step(pos: BlockPos, direction: Direction) -> BlockPos {
+pub(crate) fn step(pos: BlockPos, direction: Direction) -> BlockPos {
     let [x, y, z] = direction.step([pos.x, pos.y, pos.z]);
     BlockPos { x, y, z }
 }
@@ -250,6 +251,10 @@ impl World {
         if block::changes_light(old, state) {
             self.relight_around(pos);
         }
+        // `LeverBlock.affectNeighborsAfterRemoval` runs before the ordinary block updates.
+        if flags & UPDATE_NEIGHBORS != 0 && new_name != LEVER && powered_lever(old) {
+            self.update_lever_neighbors(pos, old);
+        }
         // `onPlace`, as the chunk sets the block.
         self.liquid_changed(pos, state, delay);
         if self.block_state(pos) != Some(state) {
@@ -259,15 +264,7 @@ impl World {
             self.block_changed(pos);
         }
         if flags & UPDATE_NEIGHBORS != 0 {
-            // `updateNeighborsAt`.
-            self.add_and_run(
-                pos,
-                Entry::Neighbors(NeighborUpdates {
-                    source: pos,
-                    state,
-                    next: 0,
-                }),
-            );
+            self.update_neighbors_at(pos);
         }
         if flags & UPDATE_KNOWN_SHAPE == 0 && recursion > 0 {
             let flags = flags & !(UPDATE_NEIGHBORS | UPDATE_SUPPRESS_DROPS);
@@ -324,6 +321,20 @@ impl World {
     /// Takes the world events played since the last call, in order.
     pub(crate) fn take_level_events(&mut self) -> Vec<LevelEvent> {
         std::mem::take(&mut self.level_events)
+    }
+
+    /// `Level.updateNeighborsAt`.
+    pub(crate) fn update_neighbors_at(&mut self, pos: BlockPos) {
+        if let Some(state) = self.block_state(pos) {
+            self.add_and_run(
+                pos,
+                Entry::Neighbors(NeighborUpdates {
+                    source: pos,
+                    state,
+                    next: 0,
+                }),
+            );
+        }
     }
 
     /// `CollectingNeighborUpdater.addAndRun`.
@@ -387,10 +398,10 @@ impl World {
         self.updater.count = 0;
     }
 
-    /// `NeighborUpdater.executeUpdate`: the block's `neighborChanged`, for liquids and directly powered lamps.
+    /// `NeighborUpdater.executeUpdate`: the block's `neighborChanged`, for liquids and redstone lamps.
     fn neighbor_changed(&mut self, pos: BlockPos) {
         if let Some(state) = self.block_state(pos)
-            && block_states().name(state) == Some(crate::redstone::LAMP)
+            && block_states().name(state) == Some(LAMP)
         {
             self.update_lamp(pos, state);
             return;

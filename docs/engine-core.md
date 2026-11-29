@@ -67,8 +67,10 @@ dimensions, connections and autosave, in that order; autosave is scheduled every
 phase applies completed chunk reads and saves, and schedules unloading; the autosave phase queues immutable
 chunk snapshots without waiting for disk. Connection and player work is implemented. In the dimension phase,
 the game time advances, then scheduled block ticks run before fluid ticks in chunks within players' views,
-up to 65,536 of each. A directly powered redstone lamp lights immediately and schedules a four-tick delay
-when power is removed. The chunk stores the remaining delay and preserves ticks for unsupported blocks.
+up to 65,536 of each. A lever can power a redstone lamp beside it or beside the conducting block it is
+attached to. The lamp lights immediately and schedules a four-tick delay when power is removed. If the
+signal still depends on an unloaded chunk, the lamp waits and checks again before turning off. The chunk
+stores pending ticks and preserves ticks for unsupported blocks.
 Normal furnace block entities tick after entities.
 
 Connection threads queue entry, departure, movement and verified chat for the connection phase, and translate the resulting

@@ -26,6 +26,7 @@ use crate::fluid::{FluidState, FluidType};
 use crate::furnace::{FURNACE, Furnace};
 use crate::inventory::{self, ItemStack};
 use crate::item_data::ItemCodec;
+use crate::neighbor::step;
 use crate::world::World;
 use crate::{Game, neighbor, player};
 
@@ -59,11 +60,6 @@ fn direction(face: Face) -> Direction {
         Face::West => Direction::West,
         Face::East => Direction::East,
     }
-}
-
-fn step(pos: BlockPos, direction: Direction) -> BlockPos {
-    let [x, y, z] = direction.step([pos.x, pos.y, pos.z]);
-    BlockPos { x, y, z }
 }
 
 /// The horizontal direction a player with `yaw` faces (`Direction.fromYRot`).
@@ -409,7 +405,7 @@ impl Game {
             return Some(with(block, &[("face", face), ("facing", facing.name())]));
         }
         if name == crate::redstone::LAMP {
-            let powered = self.world.as_ref()?.lever_signal(context.pos);
+            let powered = self.world.as_ref()?.lever_signal(context.pos) == Some(true);
             return Some(with(
                 block,
                 &[("lit", if powered { "true" } else { "false" })],

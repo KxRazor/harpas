@@ -8,6 +8,7 @@
 //! full collision shape except for the blocks listed in `is_solid_render`. Directional occlusion uses the
 //! same shape, except for mud, soul sand and snow, and excludes blocks whose properties call `noOcclusion`. Light
 //! occlusion uses the faces of that shape for the blocks that `useShapeForLightOcclusion`, with every layer of snow.
+//! Redstone conductors normally block motion and have full collision, with overrides from the block's properties.
 
 use std::sync::OnceLock;
 
@@ -92,12 +93,18 @@ pub struct ShapeBox {
     pub max: [i8; 3],
 }
 
+const FULL_BLOCK: ShapeBox = ShapeBox {
+    min: [0; 3],
+    max: [32; 3],
+};
+
 const SOLID: u8 = 1;
 const REPLACEABLE: u8 = 1 << 1;
 const LIQUID: u8 = 1 << 2;
 const BLOCKS_MOTION: u8 = 1 << 3;
 const SOLID_RENDER: u8 = 1 << 4;
 const BLOCK_ENTITY: u8 = 1 << 5;
+const REDSTONE_CONDUCTOR: u8 = 1 << 6;
 
 /// The collision shapes and behavior flags of every block state.
 #[derive(Debug)]
@@ -105,8 +112,8 @@ pub struct BlockBehavior {
     shapes: Vec<Vec<ShapeBox>>,
     /// For each state ID, the index of its collision shape.
     state_shapes: Vec<u16>,
-    /// For each state ID, [`SOLID`], [`REPLACEABLE`], [`LIQUID`], [`BLOCKS_MOTION`], [`SOLID_RENDER`] and
-    /// [`BLOCK_ENTITY`].
+    /// For each state ID, [`SOLID`], [`REPLACEABLE`], [`LIQUID`], [`BLOCKS_MOTION`], [`SOLID_RENDER`],
+    /// [`BLOCK_ENTITY`] and [`REDSTONE_CONDUCTOR`].
     flags: Vec<u8>,
     /// For each state ID, one bit per [`Face`] whose support shape is full, and from bit 8 one per face whose
     /// support shape covers the face's center.
@@ -208,6 +215,9 @@ impl BlockBehavior {
             }
             if has_block_entity(name) {
                 flag |= BLOCK_ENTITY;
+            }
+            if is_redstone_conductor(name, boxes, flag & BLOCKS_MOTION != 0) {
+                flag |= REDSTONE_CONDUCTOR;
             }
             flags.push(flag);
             occlusion_faces.push(if no_occlusion(name) {
@@ -315,6 +325,11 @@ impl BlockBehavior {
     /// occlude and its occlusion shape is a full block.
     pub fn is_solid_render(&self, id: u32) -> bool {
         self.flag(id, SOLID_RENDER)
+    }
+
+    /// Whether the state passes direct redstone power to its neighbors (`BlockState.isRedstoneConductor`).
+    pub fn is_redstone_conductor(&self, id: u32) -> bool {
+        self.flag(id, REDSTONE_CONDUCTOR)
     }
 
     /// Whether the state can occlude and its occlusion shape covers a whole face (`Block.isFaceFull` of
@@ -506,16 +521,28 @@ fn has_block_entity(name: &str) -> bool {
 /// full occlusion shape. The occlusion shape is the full collision shape for every block whose collision shape is
 /// full, and also a full block for mud, soul sand and eight layers of snow, which are lower to walk on.
 fn is_solid_render(name: &str, properties: &[(&str, &str)], boxes: &[ShapeBox]) -> bool {
-    const FULL: ShapeBox = ShapeBox {
-        min: [0; 3],
-        max: [32; 3],
-    };
     let full_occlusion = match name {
         "mud" | "soul_sand" => true,
         "snow" => properties.contains(&("layers", "8")),
-        _ => boxes == [FULL],
+        _ => boxes == [FULL_BLOCK],
     };
     !no_occlusion(name) && full_occlusion
+}
+
+/// `BlockBehaviour.Properties.isRedstoneConductor` and the overrides in `Blocks`.
+fn is_redstone_conductor(name: &str, boxes: &[ShapeBox], blocks_motion: bool) -> bool {
+    match name {
+        "mud" | "soul_sand" => true,
+        "beacon" | "frosted_ice" | "glowstone" | "ice" | "observer" | "piston"
+        | "redstone_block" | "sea_lantern" | "sticky_piston" | "tnt" => false,
+        _ => {
+            blocks_motion
+                && boxes == [FULL_BLOCK]
+                && !["glass", "_leaves", "copper_bulb", "copper_grate"]
+                    .iter()
+                    .any(|suffix| name.ends_with(suffix))
+        }
+    }
 }
 
 /// Blocks with a full collision face whose properties call `noOcclusion`.

@@ -5188,6 +5188,71 @@ mod tests {
     }
 
     #[test]
+    fn lamp_waits_for_the_lever_chunk_before_turning_off() {
+        let lamp = BlockPos {
+            x: 14,
+            y: -50,
+            z: 8,
+        };
+        let lever = BlockPos { x: 16, ..lamp };
+        let chunks = [lamp.chunk(), lever.chunk()];
+        let states = block_states();
+        let lamp_state = |lit| {
+            states
+                .state("minecraft:redstone_lamp", [("lit", lit)])
+                .unwrap()
+                .0
+        };
+        let lever_state = |powered| {
+            states
+                .state(
+                    "minecraft:lever",
+                    [("face", "wall"), ("facing", "east"), ("powered", powered)],
+                )
+                .unwrap()
+                .0
+        };
+
+        for restore_power in [true, false] {
+            let folder = Folder::new();
+            save(&folder, &chunks.map(|pos| (pos, DATA_VERSION)));
+            let mut world = World::open(&folder.0, BIOMES).unwrap();
+            load_chunks(&mut world, &chunks);
+            world.set_block_state(lamp, lamp_state("false")).unwrap();
+            world.set_block_state(lever, lever_state("false")).unwrap();
+            world.toggle_lever(lever, lever_state("false"));
+            assert_eq!(world.block_state(lamp), Some(lamp_state("true")));
+            world.toggle_lever(lever, lever_state("true"));
+            if restore_power {
+                world.toggle_lever(lever, lever_state("false"));
+            }
+            world.flush().unwrap();
+            drop(world);
+
+            let mut world = World::open(&folder.0, BIOMES).unwrap();
+            load_chunks(&mut world, &chunks[..1]);
+            for _ in 0..5 {
+                world.tick_scheduled();
+            }
+            assert_eq!(world.block_state(lever), None);
+            assert_eq!(world.block_state(lamp), Some(lamp_state("true")));
+            assert!(world.block_ticks.has_scheduled(crate::redstone::LAMP, lamp));
+            if restore_power {
+                // A second save while waiting must keep the deferred tick, too.
+                world.flush().unwrap();
+                drop(world);
+                world = World::open(&folder.0, BIOMES).unwrap();
+            }
+            load_chunks(&mut world, &chunks);
+            assert!(world.block_ticks.has_scheduled(crate::redstone::LAMP, lamp));
+            world.tick_scheduled();
+            let lit = if restore_power { "true" } else { "false" };
+            assert_eq!(world.block_state(lamp), Some(lamp_state(lit)));
+            assert!(!world.block_ticks.has_scheduled(crate::redstone::LAMP, lamp));
+        }
+    }
+
+    #[test]
     fn players_place_blocks_from_their_creative_inventory_as_vanilla_places_them() {
         use crate::inventory::ItemStack;
         use harpas_core::block_behavior::Face;
@@ -5399,11 +5464,27 @@ mod tests {
         );
         assert_eq!(block(&game, at(11, -51, 6)), state("minecraft:air", &[]));
 
-        // A floor lever consumes the click even with a lamp in hand. Placing the lamp beside an
-        // already powered lever lights it, and restoring power cancels the pending turn-off.
+        // A floor lever powers a lamp beside its support and consumes the click even with a lamp in hand.
         let lever = at(8, -51, 10);
+        let support = at(8, -52, 10);
+        let indirect_lamp = at(9, -52, 10);
         let lamp = at(9, -51, 10);
-        place(&mut game, "minecraft:lever", at(8, -52, 10), Face::Up, top);
+        game.world
+            .as_mut()
+            .unwrap()
+            .set_block_state(indirect_lamp, state("minecraft:air", &[]));
+        place(
+            &mut game,
+            "minecraft:redstone_lamp",
+            support,
+            Face::East,
+            [1.0, 0.5, 0.5],
+        );
+        assert_eq!(
+            block(&game, indirect_lamp),
+            state("minecraft:redstone_lamp", &[("lit", "false")])
+        );
+        place(&mut game, "minecraft:lever", support, Face::Up, top);
         assert_eq!(
             block(&game, lever),
             state(
@@ -5413,6 +5494,9 @@ mod tests {
         );
         place(&mut game, "minecraft:redstone_lamp", lever, Face::Up, top);
         assert_eq!(block(&game, at(8, -50, 10)), state("minecraft:air", &[]));
+        let lit = state("minecraft:redstone_lamp", &[("lit", "true")]);
+        assert_eq!(block(&game, indirect_lamp), lit);
+        // A lamp placed beside an already powered lever lights immediately.
         place(
             &mut game,
             "minecraft:redstone_lamp",
@@ -5420,22 +5504,25 @@ mod tests {
             Face::Up,
             top,
         );
-        let lit = state("minecraft:redstone_lamp", &[("lit", "true")]);
         assert_eq!(block(&game, lamp), lit);
         place(&mut game, "minecraft:redstone_lamp", lever, Face::Up, top);
-        assert!(
-            game.world
-                .as_ref()
-                .unwrap()
-                .block_ticks
-                .has_scheduled(crate::redstone::LAMP, lamp)
-        );
+        for pos in [lamp, indirect_lamp] {
+            assert!(
+                game.world
+                    .as_ref()
+                    .unwrap()
+                    .block_ticks
+                    .has_scheduled(crate::redstone::LAMP, pos)
+            );
+        }
+        // Restoring power before the scheduled tick keeps both lamps lit.
         place(&mut game, "minecraft:redstone_lamp", lever, Face::Up, top);
         for _ in 0..4 {
             number += 1;
             tick(&mut game, number);
         }
         assert_eq!(block(&game, lamp), lit);
+        assert_eq!(block(&game, indirect_lamp), lit);
 
         // In Survival the stack goes down by one, and the client is told at the player's next tick.
         game.players[0].player.profile.game_mode = GameMode::Survival;

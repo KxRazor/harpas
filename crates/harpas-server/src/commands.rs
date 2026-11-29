@@ -6,6 +6,7 @@ use std::net::{IpAddr, Ipv4Addr};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Mutex, MutexGuard};
 
+use harpas_core::format_uuid;
 use harpas_core::nbt::{Compound, List, Nbt};
 use harpas_engine::Handle;
 use harpas_engine::player::GameMode;
@@ -19,12 +20,20 @@ use crate::access::{
     IP_BANNED_TEXT, NOT_WHITELISTED, NOT_WHITELISTED_TEXT, Profile, java_uuid,
 };
 use crate::profiles::Profiles;
-use crate::session::format_uuid;
 
 #[derive(Clone, Copy)]
 pub enum Source {
     Console,
     Player { level: i32, uuid: u128 },
+}
+
+impl Source {
+    fn can_modify(self, access: &AccessLists, required: i32) -> bool {
+        match self {
+            Self::Console => true,
+            Self::Player { uuid, .. } => access.operator_level(uuid) >= required,
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -595,10 +604,20 @@ impl Commands {
         self.peers.lock().unwrap_or_else(|error| error.into_inner())
     }
 
-    /// Registers the peer in the same access-list critical section as the engine join.
-    pub fn track_peer(&self, uuid: u128, entity_id: i32, ip: IpAddr) -> ConnectedPeer<'_> {
+    /// Reserves a player slot, even while the engine is still loading the player's data.
+    pub fn track_peer(
+        &self,
+        uuid: u128,
+        entity_id: i32,
+        ip: IpAddr,
+        bypasses_limit: bool,
+    ) -> Option<ConnectedPeer<'_>> {
+        let mut peers = self.peers();
+        if peers.len() >= self.max_players as usize && !bypasses_limit {
+            return None;
+        }
         let (sender, permissions) = mpsc::channel();
-        self.peers().insert(
+        peers.insert(
             uuid,
             Peer {
                 entity_id,
@@ -606,12 +625,12 @@ impl Commands {
                 permissions: sender,
             },
         );
-        ConnectedPeer {
+        Some(ConnectedPeer {
             commands: self,
             uuid,
             entity_id,
             permissions,
-        }
+        })
     }
 
     pub fn player_source(&self, uuid: u128) -> Source {
@@ -759,14 +778,15 @@ impl Commands {
             Action::ReloadWhitelist => self.reload_whitelist(logic, source)?,
             Action::ChangeOperator(grant) => {
                 let cursor = input.len() - argument.len();
-                let profiles = match self.resolve_targets(logic, source, argument, cursor)? {
-                    Ok(profiles) => profiles,
-                    Err(outcome) => return Ok(outcome),
-                };
+                let profiles =
+                    match self.resolve_targets(logic, source, argument, cursor, action)? {
+                        Ok(profiles) => profiles,
+                        Err(outcome) => return Ok(outcome),
+                    };
                 self.change_operators(logic, source, profiles, grant)?
             }
             Action::BanList(list) => self.list_bans(list),
-            Action::PardonIp => self.pardon_ip(argument),
+            Action::PardonIp => self.pardon_ip(source, argument),
             Action::BanIp => {
                 let reason = match self.command_reason(logic, source, reason, input.len())? {
                     Ok(reason) => reason,
@@ -777,10 +797,11 @@ impl Commands {
             Action::Ban | Action::Pardon => {
                 let cursor =
                     input.len() - argument.len() - reason.map_or(0, |reason| reason.len() + 1);
-                let profiles = match self.resolve_targets(logic, source, argument, cursor)? {
-                    Ok(profiles) => profiles,
-                    Err(outcome) => return Ok(outcome),
-                };
+                let profiles =
+                    match self.resolve_targets(logic, source, argument, cursor, action)? {
+                        Ok(profiles) => profiles,
+                        Err(outcome) => return Ok(outcome),
+                    };
                 let reason = match self.command_reason(logic, source, reason, input.len())? {
                     Ok(reason) => reason,
                     Err(outcome) => return Ok(outcome),
@@ -944,7 +965,7 @@ impl Commands {
             ));
         }
         let access = self.access();
-        if sender.is_some_and(|uuid| access.operator_level(uuid) < GAME_MODE_LEVEL) {
+        if !source.can_modify(&access, GAME_MODE_LEVEL) {
             return Ok(syntax(0, "command.unknown.command"));
         }
         let changed = logic
@@ -978,6 +999,9 @@ impl Commands {
 
     fn set_whitelist(&self, logic: &Handle, enabled: bool, source: Source) -> io::Result<Outcome> {
         let mut access = self.access();
+        if !source.can_modify(&access, OP_COMMAND_LEVEL) {
+            return Ok(syntax(0, "command.unknown.command"));
+        }
         let (state, key, already) = if enabled {
             (
                 "on",
@@ -1025,11 +1049,20 @@ impl Commands {
         add: bool,
         cursor: usize,
     ) -> io::Result<Outcome> {
-        let profiles = match self.resolve_targets(logic, source, target, cursor)? {
+        let profiles = match self.resolve_targets(
+            logic,
+            source,
+            target,
+            cursor,
+            Action::ChangeWhitelist(add),
+        )? {
             Ok(profiles) => profiles,
             Err(outcome) => return Ok(outcome),
         };
         let mut access = self.access();
+        if !source.can_modify(&access, OP_COMMAND_LEVEL) {
+            return Ok(syntax(0, "command.unknown.command"));
+        }
         let changed = match access.change_whitelist(profiles, add) {
             Ok(changed) => changed,
             Err(error) => {
@@ -1096,6 +1129,9 @@ impl Commands {
             _ => "Server".into(),
         };
         let mut access = self.access();
+        if !source.can_modify(&access, OP_COMMAND_LEVEL) {
+            return Ok(syntax(0, "command.unknown.command"));
+        }
         let changed = match access.change_bans(profiles, ban.then_some((author.as_str(), reason))) {
             Ok(changed) => changed,
             Err(error) => {
@@ -1160,9 +1196,7 @@ impl Commands {
     ) -> io::Result<Outcome> {
         let mut access = self.access();
         // A profile lookup can overlap with another command revoking the sender's permissions.
-        if let Source::Player { uuid, .. } = source
-            && access.operator_level(uuid) < OP_COMMAND_LEVEL
-        {
+        if !source.can_modify(&access, OP_COMMAND_LEVEL) {
             return Ok(syntax(0, "command.unknown.command"));
         }
         let changed = match access.change_operators(profiles, grant) {
@@ -1273,8 +1307,11 @@ impl Commands {
         reason: Option<&str>,
     ) -> io::Result<Outcome> {
         let mut access = self.access();
+        if !source.can_modify(&access, OP_COMMAND_LEVEL) {
+            return Ok(syntax(0, "command.unknown.command"));
+        }
         let players = logic.players().map_err(io::Error::other)?;
-        let (ip, affected) = {
+        let (ip, uuids) = {
             let peers = self.peers();
             let player_ip = |uuid: &u128| peers.get(uuid).map(|peer| peer.ip);
             let ip = target
@@ -1293,11 +1330,11 @@ impl Commands {
                     "commands.banip.invalid",
                 ));
             };
-            let affected = players
+            let uuids: HashSet<_> = peers
                 .iter()
-                .filter(|(uuid, _)| player_ip(uuid) == Some(ip))
-                .collect::<Vec<_>>();
-            (ip, affected)
+                .filter_map(|(&uuid, peer)| (peer.ip == ip).then_some(uuid))
+                .collect();
+            (ip, uuids)
         };
         let author = match source {
             Source::Console => "Server",
@@ -1323,14 +1360,19 @@ impl Commands {
             translate_ban("commands.banip.success", vec![ip], reason),
         )];
         let mut disconnect = None;
-        if !affected.is_empty() {
-            let uuids: HashSet<_> = affected.iter().map(|(uuid, _)| *uuid).collect();
+        let affected: Vec<_> = players
+            .iter()
+            .filter(|(uuid, _)| uuids.contains(uuid))
+            .collect();
+        if !uuids.is_empty() {
             if matches!(source, Source::Player { uuid, .. } if uuids.contains(&uuid)) {
                 disconnect = Some((IP_BANNED, IP_BANNED_TEXT));
             }
             logic
                 .disconnect_players(uuids, IP_BANNED, IP_BANNED_TEXT)
                 .map_err(io::Error::other)?;
+        }
+        if !affected.is_empty() {
             let names = affected
                 .iter()
                 .map(|(_, name)| name.as_str())
@@ -1357,11 +1399,15 @@ impl Commands {
         })
     }
 
-    fn pardon_ip(&self, target: &str) -> Outcome {
+    fn pardon_ip(&self, source: Source, target: &str) -> Outcome {
         if target.parse::<Ipv4Addr>().is_err() {
             return failure("Invalid IP address".into(), "commands.pardonip.invalid");
         }
-        match self.access().change_ip_ban(target, None) {
+        let mut access = self.access();
+        if !source.can_modify(&access, OP_COMMAND_LEVEL) {
+            return syntax(0, "command.unknown.command");
+        }
+        match access.change_ip_ban(target, None) {
             Ok(true) => feedback(
                 format!("Unbanned IP {target}"),
                 translate_strings("commands.pardonip.success", vec![target.into()]),
@@ -1380,6 +1426,7 @@ impl Commands {
         source: Source,
         target: &str,
         cursor: usize,
+        action: Action,
     ) -> io::Result<Result<Vec<Profile>, Outcome>> {
         Ok(if let Some(selector) = target.strip_prefix('@') {
             match self.select_players(logic, source, selector, Selection::Profiles)? {
@@ -1390,13 +1437,22 @@ impl Commands {
                 Ok(profiles) => Ok(profiles),
                 Err(reason) => Err(syntax(cursor, reason)),
             }
-        } else if let Some(profile) = self.profiles.resolve(target) {
-            Ok(vec![profile])
         } else {
-            Err(failure(
-                "That player does not exist".into(),
-                "argument.player.unknown",
-            ))
+            let exact = match (self.profiles.online_mode(), action) {
+                (false, Action::Pardon) => self.access().banned_player_named(target),
+                (false, Action::ChangeWhitelist(false)) => {
+                    self.access().whitelist_member_named(target)
+                }
+                (false, Action::ChangeOperator(false)) => self.access().operator_named(target),
+                _ => None,
+            };
+            match exact.or_else(|| self.profiles.resolve(target)) {
+                Some(profile) => Ok(vec![profile]),
+                None => Err(failure(
+                    "That player does not exist".into(),
+                    "argument.player.unknown",
+                )),
+            }
         })
     }
 
@@ -1550,6 +1606,9 @@ impl Commands {
 
     fn reload_whitelist(&self, logic: &Handle, source: Source) -> io::Result<Outcome> {
         let mut access = self.access();
+        if !source.can_modify(&access, OP_COMMAND_LEVEL) {
+            return Ok(syntax(0, "command.unknown.command"));
+        }
         if let Err(error) = access.reload_whitelist() {
             log::warn!("Failed to load white-list: {error}");
             return Ok(failure(
@@ -1795,4 +1854,62 @@ fn error_context(input: &str, cursor: usize) -> Compound {
         ("click_event", suggest_command(format!("/{input}")).into()),
         ("extra", List::Compound(extra).into()),
     ])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn commands(max_players: u32) -> Commands {
+        Commands::new(
+            0,
+            max_players,
+            AccessLists::none(),
+            Profiles::in_memory(false),
+            [0.0; 3],
+        )
+    }
+
+    #[test]
+    fn a_join_reserves_a_slot_before_play_and_releases_it_when_it_leaves() {
+        let commands = commands(1);
+        let ip = IpAddr::from(Ipv4Addr::LOCALHOST);
+        let first = commands.track_peer(1, 1, ip, false).unwrap();
+        assert!(commands.track_peer(2, 2, ip, false).is_none());
+        let bypass = commands.track_peer(2, 2, ip, true).unwrap();
+        drop(first);
+        assert!(commands.track_peer(3, 3, ip, false).is_none());
+        drop(bypass);
+        assert!(commands.track_peer(3, 3, ip, false).is_some());
+    }
+
+    #[test]
+    fn moderation_writes_require_the_current_operator_level() {
+        let commands = commands(20);
+        let (logic, thread) = harpas_engine::start().unwrap();
+        // The command was parsed with operator permissions, which are no longer in the access list.
+        let source = Source::Player { level: 4, uuid: 1 };
+        for input in [
+            "whitelist on",
+            "whitelist reload",
+            "whitelist add Steve",
+            "whitelist remove Steve",
+            "pardon Steve",
+            "ban-ip 127.0.0.1",
+            "pardon-ip 127.0.0.1",
+        ] {
+            assert!(
+                matches!(
+                    commands.run(&logic, input, source).unwrap(),
+                    Outcome::Syntax {
+                        reason: "command.unknown.command",
+                        ..
+                    }
+                ),
+                "{input}"
+            );
+        }
+        drop(logic);
+        thread.join().unwrap().unwrap();
+    }
 }

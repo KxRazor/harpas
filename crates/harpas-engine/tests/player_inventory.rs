@@ -354,13 +354,13 @@ fn unsupported_creative_components_are_refused_before_changing_the_inventory() {
         },
     );
     let session = engine.join();
-    inventory(&session);
+    let before = inventory(&session);
     session
         .send(Input::SetCreativeSlot {
             slot: 36,
             stack: ItemStack {
                 item: 1,
-                count: 99,
+                count: 1,
                 components: Arc::new(harpas_engine::inventory::ComponentPatch {
                     added: vec![(0, vec![1])],
                     ..Default::default()
@@ -368,10 +368,19 @@ fn unsupported_creative_components_are_refused_before_changing_the_inventory() {
             },
         })
         .unwrap();
-    assert_eq!(
-        wait(&session, |o| matches!(o, Output::Disconnect(_))),
-        Output::Disconnect("Unsupported item data component")
-    );
+    let Output::SetSlot { stack, .. } = wait(&session, |output| {
+        matches!(
+            output,
+            Output::SetSlot {
+                container_id: 0,
+                slot: 36,
+                ..
+            }
+        )
+    }) else {
+        unreachable!();
+    };
+    assert_eq!(stack, before[36]);
     drop(session);
     drop(engine);
     assert_eq!(

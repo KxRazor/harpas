@@ -248,8 +248,12 @@ fn handle_packet(
             settings.push(0);
             settings.push(0);
             settings.extend_from_slice(&0f32.to_le_bytes());
-            server.send(peer, &batch(NETWORK_SETTINGS, &settings));
-            compressed.push(peer);
+            if server.send(peer, &batch(NETWORK_SETTINGS, &settings)) {
+                compressed.push(peer);
+            } else {
+                println!("peer {}: Network Settings could not be queued", peer.0);
+                server.close(peer);
+            }
         }
         LOGIN if packet.len() >= 4 => {
             let protocol = i32::from_be_bytes(packet[..4].try_into().unwrap());
@@ -263,7 +267,10 @@ fn handle_packet(
             let status = batch(PLAY_STATUS, &PLAY_STATUS_SERVER_FULL.to_be_bytes());
             let mut compressed_batch = vec![COMPRESSION_ZLIB];
             compressed_batch.extend(miniz_oxide::deflate::compress_to_vec(&status, 6));
-            server.send(peer, &compressed_batch);
+            if !server.send(peer, &compressed_batch) {
+                println!("peer {}: Play Status could not be queued", peer.0);
+                server.close(peer);
+            }
         }
         id => println!("peer {}: packet {id:#x}, {} bytes", peer.0, packet.len()),
     }

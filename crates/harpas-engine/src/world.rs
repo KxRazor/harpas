@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use harpas_anvil::{
     Chunk, VersionError, check_chunk, checked_dimension_dir, overworld_spawn, read_chunk,
-    read_entity_chunk, read_level, recover, region_of, write_chunks,
+    read_entity_chunk, read_level, recover, region_of, write_chunks, write_entity_chunks,
 };
 use harpas_core::block::block_states;
 use harpas_core::chunk::Strategy;
@@ -296,7 +296,7 @@ fn status(chunk: &Compound) -> Option<&str> {
 }
 
 type Terrain = (Chunk, Vec<String>, bool);
-type Loaded = io::Result<(Option<Terrain>, Option<EntityChunk>)>;
+type Loaded = io::Result<(Option<Terrain>, io::Result<Option<EntityChunk>>)>;
 type Load = dyn Fn(ChunkPos) -> Loaded + Send + Sync;
 
 struct Completion {
@@ -380,7 +380,8 @@ impl GenerationSafety {
 #[derive(Default)]
 struct Changes {
     revision: u64,
-    saved: u64,
+    saved_terrain: u64,
+    saved_entities: u64,
     terrain_revision: u64,
     entity_revision: u64,
     in_flight: bool,
@@ -460,6 +461,8 @@ impl Snapshot {
 }
 
 struct SaveJob {
+    /// Terrain is saved per region. Entities across all changed chunks share one job.
+    region: Option<(i32, i32)>,
     snapshots: Vec<Snapshot>,
     item_codec: Arc<ItemCodec>,
 }
@@ -476,6 +479,7 @@ type Save = dyn Fn(&SaveJob) -> io::Result<()> + Send + Sync;
 pub struct World {
     region_dir: PathBuf,
     spawn: [i32; 3],
+    pub(crate) block_permissions: crate::BlockPermissions,
     pub(crate) survival_rules: crate::survival::SurvivalRules,
     generates: bool,
     pub(crate) default_biome: (Strategy, u32),
@@ -488,6 +492,8 @@ pub struct World {
     /// The regions with a save queued or being written. A region has one save at a time, so the changes
     /// made meanwhile are written together by the next one.
     saving: HashSet<(i32, i32)>,
+    saving_entities: bool,
+    entity_save_requested: bool,
     unload_save_delay: Duration,
     /// The light of the loaded chunks that were generated without it.
     light: HashMap<ChunkPos, LightState>,
@@ -517,6 +523,7 @@ pub struct World {
     /// The entities other than players.
     pub(crate) entities: crate::entity::Entities,
     entity_data: HashMap<ChunkPos, EntityChunk>,
+    entity_io_failed: bool,
     item_codec: Arc<RwLock<Arc<ItemCodec>>>,
     /// Loot tables for broken blocks, supported chests and animals.
     pub(crate) loot: Option<Arc<crate::loot::LootTables>>,
@@ -629,6 +636,8 @@ impl World {
         let entity_dir = dimension.join("entities");
         recover(&entity_dir)?;
         let load_entity_dir = entity_dir.clone();
+        let entity_lock = Arc::new(RwLock::new(()));
+        let load_entity_lock = Arc::clone(&entity_lock);
         let item_codec = Arc::new(RwLock::new(Arc::new(ItemCodec::default())));
         let load_codec = Arc::clone(&item_codec);
         let load_storage = Arc::clone(&storage);
@@ -657,28 +666,27 @@ impl World {
                     .map(|(chunk, warnings)| Some((chunk, warnings, false))),
             }?;
             let codec = load_codec.read().unwrap_or_else(|e| e.into_inner()).clone();
-            let (x, z) = region_of(pos.x, pos.z);
-            let _guard = storage
-                .locks
-                .for_region(x, z)
-                .read()
-                .unwrap_or_else(|e| e.into_inner());
-            let entities = read_entity_chunk(&load_entity_dir, pos.x, pos.z)
-                .map_err(|error| {
-                    io::Error::new(error.kind(), format!("entity region {x}, {z}: {error}"))
-                })?
-                .map(|root| EntityChunk::read(root, pos, &codec))
-                .transpose()?;
+            let entities = {
+                let _guard = load_entity_lock.read().unwrap_or_else(|e| e.into_inner());
+                read_entity_chunk(&load_entity_dir, pos.x, pos.z)
+            };
+            let entities = entities.and_then(|root| {
+                root.map(|root| EntityChunk::read(root, pos, &codec))
+                    .transpose()
+            });
             Ok((loaded, entities))
         });
         let save = Arc::new(move |job: &SaveJob| {
-            let saved: Vec<_> = job.snapshots.iter().map(Snapshot::saved).collect();
-            let chunks: Vec<_> = job
-                .snapshots
-                .iter()
-                .zip(&saved)
-                .filter_map(|(snapshot, chunk)| Some((snapshot.pos, chunk.as_deref()?)))
-                .collect();
+            if job.region.is_some() {
+                let saved: Vec<_> = job.snapshots.iter().map(Snapshot::saved).collect();
+                let chunks: Vec<_> = job
+                    .snapshots
+                    .iter()
+                    .zip(&saved)
+                    .filter_map(|(snapshot, chunk)| Some((snapshot.pos, chunk.as_deref()?)))
+                    .collect();
+                return storage.write(&chunks);
+            }
             let entities: Vec<_> = job
                 .snapshots
                 .iter()
@@ -690,25 +698,15 @@ impl World {
                     })
                 })
                 .collect::<io::Result<_>>()?;
-            if !chunks.is_empty() {
-                storage.write(&chunks)?;
-            }
-            if let Some((pos, _)) = entities.first() {
-                let (x, z) = region_of(pos.0, pos.1);
-                let entities: Vec<_> = entities.iter().map(|(pos, root)| (*pos, root)).collect();
-                let _guard = storage
-                    .locks
-                    .for_region(x, z)
-                    .write()
-                    .unwrap_or_else(|e| e.into_inner());
-                write_chunks(&entity_dir, x, z, &entities)?;
-            }
-            Ok(())
+            let entities: Vec<_> = entities.iter().map(|(pos, root)| (*pos, root)).collect();
+            let _guard = entity_lock.write().unwrap_or_else(|e| e.into_inner());
+            write_entity_chunks(&entity_dir, &entities)
         });
         let workers = worker_count(thread::available_parallelism().map_or(1, usize::from));
         Ok(Self {
             region_dir,
             spawn,
+            block_permissions: Default::default(),
             survival_rules,
             generates,
             default_biome: (
@@ -721,6 +719,8 @@ impl World {
             in_flight: HashSet::new(),
             changes: HashMap::new(),
             saving: HashSet::new(),
+            saving_entities: false,
+            entity_save_requested: false,
             unload_save_delay: UNLOAD_SAVE_DELAY,
             light: HashMap::new(),
             block_changes: Vec::new(),
@@ -739,6 +739,7 @@ impl World {
             spawning,
             entities: crate::entity::Entities::default(),
             entity_data: HashMap::new(),
+            entity_io_failed: false,
             item_codec,
             loot: None,
             maps,
@@ -911,6 +912,10 @@ impl World {
             z: f64::from(self.spawn[2]) + 0.5,
             ..crate::player::Position::default()
         }
+    }
+
+    pub(crate) fn spawn_protects(&self, uuid: u128, pos: BlockPos) -> bool {
+        self.block_permissions.protects(uuid, self.spawn, pos)
     }
 
     /// The current state of a chunk. A changed chunk stays resident until its pending save finishes.
@@ -1532,7 +1537,8 @@ impl World {
         for changes in self.changes.values_mut() {
             changes.requested = true;
         }
-        self.queue_saves()
+        self.entity_save_requested = true;
+        self.queue_saves(&HashSet::new())
     }
 
     /// Waits for the chunk workers' current requests, for the light of the chunks saved with it, and for all
@@ -1544,12 +1550,39 @@ impl World {
             .player_store
             .as_mut()
             .map_or(Ok(()), crate::player_data::PlayerStore::flush);
+        if let Err(error) = &players {
+            error!("Cannot finish saving players: {error}");
+        }
         chunks.and(players)
     }
 
     fn flush_chunks(&mut self) -> io::Result<()> {
+        let loaded = self.complete_loads();
+        let light = self.complete_light();
+        let chunks = self.save_changes(loaded.is_ok() && !self.entity_io_failed);
+        let protos = self
+            .source
+            .as_ref()
+            .map_or(Ok(()), |(source, storage)| source.flush(storage));
+        for (phase, result) in [
+            ("loading chunks", &loaded),
+            ("lighting chunks", &light),
+            ("saving chunks", &chunks),
+            ("saving generated chunks", &protos),
+        ] {
+            if let Err(error) = result {
+                error!("Cannot finish {phase}: {error}");
+            }
+        }
+        loaded.and(light).and(chunks).and(protos)
+    }
+
+    fn complete_loads(&mut self) -> io::Result<()> {
+        let mut error = None;
         loop {
-            self.sync_entity_changes()?;
+            if let Err(failed) = self.sync_entity_changes() {
+                error.get_or_insert(failed);
+            }
             let pending: Vec<_> = self.entities.changed_chunks.iter().copied().collect();
             self.queue_loads(pending)?;
             if self.in_flight.is_empty() {
@@ -1561,118 +1594,185 @@ impl World {
                 .recv()
                 .map_err(|_| io::Error::other("chunk workers stopped"))?;
             let loading = HashSet::from([completion.pos]);
-            self.finish_load(completion, &loading)?;
+            if let Err(failed) = self.finish_load(completion, &loading) {
+                error!("Cannot complete chunk load: {failed}");
+                error.get_or_insert(failed);
+            }
         }
-        self.complete_light()?;
-        self.save_changes()?;
-        if let Some((source, storage)) = &self.source {
-            source.flush(storage)?;
-        }
-        Ok(())
+        error.map_or(Ok(()), Err)
     }
 
-    fn save_changes(&mut self) -> io::Result<()> {
+    fn save_changes(&mut self, save_entities: bool) -> io::Result<()> {
+        let mut failed_regions = HashSet::new();
+        let mut error = None;
+        if !save_entities {
+            warn!("Skipping new entity writes after a chunk I/O failure");
+        }
+        self.entity_save_requested = save_entities;
         while !self.changes.is_empty() {
             for changes in self.changes.values_mut() {
                 changes.requested = true;
             }
-            self.queue_saves()?;
+            self.queue_saves(&failed_regions)?;
+            if self.saving.is_empty() && !self.saving_entities {
+                break;
+            }
             let completion = self
                 .saver
                 .completed
                 .recv()
                 .map_err(|_| io::Error::other("chunk save worker stopped"))?;
-            self.finish_save(completion)?;
+            let region = completion.job.region;
+            if let Err(failed) = self.finish_save(completion) {
+                match region {
+                    Some((x, z)) => {
+                        error!("Cannot finish saving region {x}, {z}: {failed}");
+                        failed_regions.insert((x, z));
+                    }
+                    None => error!("Cannot finish saving entities: {failed}"),
+                }
+                error.get_or_insert(failed);
+            }
         }
-        Ok(())
+        match error {
+            Some(error) => Err(error),
+            None if !save_entities => Err(io::Error::other(
+                "Entity writes skipped after a chunk I/O failure",
+            )),
+            None => Ok(()),
+        }
     }
 
-    fn queue_saves(&mut self) -> io::Result<()> {
+    fn queue_saves(&mut self, failed_regions: &HashSet<(i32, i32)>) -> io::Result<()> {
+        self.queue_entity_save()?;
         let mut regions: BTreeMap<(i32, i32), Vec<ChunkPos>> = BTreeMap::new();
         for (&pos, changes) in &self.changes {
-            if changes.requested && !changes.in_flight {
+            if changes.requested
+                && !changes.in_flight
+                && changes.terrain_revision > changes.saved_terrain
+            {
                 regions
                     .entry(region_of(pos.x, pos.z))
                     .or_default()
                     .push(pos);
             }
         }
-        regions.retain(|region, _| !self.saving.contains(region));
-        let mut entity_snapshots =
-            self.snapshot_entities(regions.values().flatten().copied().filter(|pos| {
-                let changes = &self.changes[pos];
-                changes.entity_revision > changes.saved
-            }));
+        regions
+            .retain(|region, _| !self.saving.contains(region) && !failed_regions.contains(region));
         for (region, positions) in regions {
             let snapshots = positions
                 .iter()
                 .map(|pos| {
                     let changes = &self.changes[pos];
-                    let chunk = (changes.terrain_revision > changes.saved).then(|| {
-                        let Some(ChunkState::Loaded(chunk)) = self.chunks.get(pos) else {
-                            unreachable!("changed terrain remains loaded until saved");
-                        };
-                        chunk
-                    });
+                    let Some(ChunkState::Loaded(chunk)) = self.chunks.get(pos) else {
+                        unreachable!("changed terrain remains loaded until saved");
+                    };
                     Snapshot {
                         pos: *pos,
                         revision: changes.revision,
-                        chunk: chunk.cloned(),
-                        light: chunk.and_then(|_| self.saved_light(*pos)),
-                        stale_light: chunk.is_some() && self.light_pending(*pos),
-                        block_ticks: chunk.and_then(|chunk| self.saved_block_ticks(*pos, chunk)),
-                        fluid_ticks: chunk.and_then(|chunk| self.saved_fluid_ticks(*pos, chunk)),
-                        entities: entity_snapshots.remove(pos),
+                        chunk: Some(Arc::clone(chunk)),
+                        light: self.saved_light(*pos),
+                        stale_light: self.light_pending(*pos),
+                        block_ticks: self.saved_block_ticks(*pos, chunk),
+                        fluid_ticks: self.saved_fluid_ticks(*pos, chunk),
+                        entities: None,
                     }
                 })
                 .collect();
-            let job = SaveJob {
-                snapshots,
-                item_codec: self
-                    .item_codec
-                    .read()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .clone(),
-            };
-            match self
-                .saver
-                .requests
-                .as_ref()
-                .expect("saver is running")
-                .try_send(job)
-            {
-                Ok(()) => {
-                    self.saving.insert(region);
-                    for pos in positions {
-                        let changes = self.changes.get_mut(&pos).expect("changed chunk");
-                        changes.in_flight = true;
-                        changes.requested = false;
-                    }
-                }
-                Err(TrySendError::Full(_)) => break,
-                Err(TrySendError::Disconnected(_)) => {
-                    return Err(io::Error::other("chunk save worker stopped"));
-                }
+            if !self.try_save(Some(region), snapshots)? {
+                break;
+            }
+            self.saving.insert(region);
+            for pos in positions {
+                let changes = self.changes.get_mut(&pos).expect("changed chunk");
+                changes.in_flight = true;
+                changes.requested = false;
             }
         }
         Ok(())
     }
 
+    fn queue_entity_save(&mut self) -> io::Result<()> {
+        if !self.entity_save_requested
+            || self.saving_entities
+            || self.entity_io_failed
+            || !self.entities.changed_chunks.is_empty()
+        {
+            return Ok(());
+        }
+        // Dirty chunks can contain either side of a move or merge, even if only one is unloading.
+        let snapshots: Vec<_> = self
+            .snapshot_entities(self.changes.iter().filter_map(|(&pos, changes)| {
+                (changes.entity_revision > changes.saved_entities).then_some(pos)
+            }))
+            .into_iter()
+            .map(|(pos, entities)| Snapshot {
+                pos,
+                revision: self.changes[&pos].revision,
+                chunk: None,
+                light: None,
+                stale_light: false,
+                block_ticks: None,
+                fluid_ticks: None,
+                entities: Some(entities),
+            })
+            .collect();
+        if snapshots.is_empty() {
+            self.entity_save_requested = false;
+        } else if self.try_save(None, snapshots)? {
+            self.entity_save_requested = false;
+            self.saving_entities = true;
+        }
+        Ok(())
+    }
+
+    fn try_save(&self, region: Option<(i32, i32)>, snapshots: Vec<Snapshot>) -> io::Result<bool> {
+        let job = SaveJob {
+            region,
+            snapshots,
+            item_codec: self.item_codec(),
+        };
+        match self
+            .saver
+            .requests
+            .as_ref()
+            .expect("saver is running")
+            .try_send(job)
+        {
+            Ok(()) => Ok(true),
+            Err(TrySendError::Full(_)) => Ok(false),
+            Err(TrySendError::Disconnected(_)) => {
+                Err(io::Error::other("chunk save worker stopped"))
+            }
+        }
+    }
+
     fn finish_save(&mut self, completion: Saved) -> io::Result<()> {
         let success = completion.result.is_ok();
-        if let Some(snapshot) = completion.job.snapshots.first() {
-            self.saving
-                .remove(&region_of(snapshot.pos.x, snapshot.pos.z));
+        if let Some(region) = completion.job.region {
+            self.saving.remove(&region);
+        } else {
+            self.saving_entities = false;
+            self.entity_io_failed |= !success;
         }
         for snapshot in completion.job.snapshots {
             let changes = self
                 .changes
                 .get_mut(&snapshot.pos)
                 .expect("saved chunk remains loaded");
-            changes.in_flight = false;
+            if completion.job.region.is_some() {
+                changes.in_flight = false;
+            }
             if success {
-                changes.saved = snapshot.revision;
-                if changes.revision == changes.saved {
+                if snapshot.chunk.is_some() {
+                    changes.saved_terrain = snapshot.revision;
+                }
+                if snapshot.entities.is_some() {
+                    changes.saved_entities = snapshot.revision;
+                }
+                if changes.terrain_revision <= changes.saved_terrain
+                    && changes.entity_revision <= changes.saved_entities
+                {
                     self.changes.remove(&snapshot.pos);
                 }
             }
@@ -1698,7 +1798,7 @@ impl World {
             self.region_dir.display()
         );
         let mut generated = false;
-        let mut entities = None;
+        let mut entities = Ok(None);
         let state = match completion.result {
             Ok((Some((chunk, warnings, is_generated)), loaded_entities)) => {
                 entities = loaded_entities;
@@ -1717,10 +1817,10 @@ impl World {
                     .get_ref()
                     .is_some_and(|source| source.is::<VersionError>())
                 {
-                    return Err(io::Error::new(
-                        error.kind(),
-                        format!("Cannot load {prefix}: {error}"),
-                    ));
+                    let failed =
+                        io::Error::new(error.kind(), format!("Cannot load {prefix}: {error}"));
+                    self.chunks.insert(pos, ChunkState::Failed(error));
+                    return Err(failed);
                 }
                 error!("Cannot load {prefix}: {error}");
                 ChunkState::Failed(error)
@@ -1741,9 +1841,14 @@ impl World {
         } else if kept {
             self.chunks.insert(pos, state);
         }
-        if kept && let Some(entities) = entities {
-            self.load_entities(pos, entities)?;
-        }
+        let entity_error = kept
+            .then(|| {
+                entities.and_then(|entities| {
+                    entities.map_or(Ok(()), |entities| self.load_entities(pos, entities))
+                })
+            })
+            .transpose()
+            .err();
         if kept && self.needs_light(pos) {
             self.light.remove(&pos);
             self.unlit.insert(pos);
@@ -1768,6 +1873,13 @@ impl World {
             )
         {
             self.unlit.insert(pos);
+        }
+        if let Some(error) = entity_error {
+            self.entity_io_failed = true;
+            return Err(io::Error::new(
+                error.kind(),
+                format!("Cannot load entities for {prefix}: {error}"),
+            ));
         }
         Ok(())
     }
@@ -1861,9 +1973,10 @@ impl World {
         for (pos, changes) in &mut self.changes {
             if changes.unwanted_since.is_some() && due.contains(&region_of(pos.x, pos.z)) {
                 changes.requested = true;
+                self.entity_save_requested |=
+                    !self.saving_entities && changes.entity_revision > changes.saved_entities;
             }
         }
-        self.queue_saves()?;
         loop {
             match self.loader.completed.try_recv() {
                 Ok(completion) => self.finish_load(completion, wanted_set)?,
@@ -1873,6 +1986,7 @@ impl World {
                 }
             }
         }
+        self.queue_saves(&HashSet::new())?;
         self.update_light()?;
         // Keep drops made before the player's chunk arrives, and items crossing a view boundary, until
         // their destination entity region has been read and merged with the new items.
@@ -2121,6 +2235,7 @@ mod tests {
         World {
             region_dir: PathBuf::from("test"),
             spawn: [0, 65, 0],
+            block_permissions: Default::default(),
             survival_rules: Default::default(),
             generates: false,
             default_biome: (Strategy::biomes(1), 0),
@@ -2130,6 +2245,8 @@ mod tests {
             in_flight: HashSet::new(),
             changes: HashMap::new(),
             saving: HashSet::new(),
+            saving_entities: false,
+            entity_save_requested: false,
             unload_save_delay: Duration::ZERO,
             light: HashMap::new(),
             block_changes: Vec::new(),
@@ -2148,6 +2265,7 @@ mod tests {
             spawning: NaturalSpawning::new(None, 0, 0, 0),
             entities: crate::entity::Entities::default(),
             entity_data: HashMap::new(),
+            entity_io_failed: false,
             item_codec: Arc::new(RwLock::new(Arc::default())),
             loot: None,
             maps: crate::maps::Maps::start(Path::new("test"), None).unwrap(),
@@ -2259,7 +2377,7 @@ mod tests {
                             Nbt::ByteArray(vec![(light << 4 | light) as i8; 2048]),
                         );
                     }
-                    Ok((Some((terrain, Vec::new(), false)), None))
+                    Ok((Some((terrain, Vec::new(), false)), Ok(None)))
                 }),
             );
             world.spawning = NaturalSpawning::new(
@@ -2398,7 +2516,7 @@ mod tests {
     #[test]
     fn fall_distance_keeps_accumulating_until_the_player_reaches_a_surface() {
         let pos = ChunkPos { x: 0, z: 0 };
-        let mut world = fake_world(1, Arc::new(|_| Ok((None, None))));
+        let mut world = fake_world(1, Arc::new(|_| Ok((None, Ok(None)))));
         world
             .chunks
             .insert(pos, ChunkState::Loaded(Arc::new(chunk(pos, DATA_VERSION))));
@@ -2711,7 +2829,7 @@ mod tests {
                 let _ = signal
                     .wait_timeout_while(guard, Duration::from_secs(3), |open| !*open)
                     .unwrap();
-                Ok((Some((chunk(pos, DATA_VERSION), Vec::new(), true)), None))
+                Ok((Some((chunk(pos, DATA_VERSION), Vec::new(), true)), Ok(None)))
             })
         };
         let saved = Arc::new(Mutex::new(Vec::new()));
@@ -2815,7 +2933,10 @@ mod tests {
                 let _ = signal
                     .wait_timeout_while(guard, Duration::from_secs(3), |open| !*open)
                     .unwrap();
-                Ok((Some((chunk(pos, DATA_VERSION), Vec::new(), false)), None))
+                Ok((
+                    Some((chunk(pos, DATA_VERSION), Vec::new(), false)),
+                    Ok(None),
+                ))
             })
         };
         let mut world = fake_world(2, load);
@@ -2868,7 +2989,7 @@ mod tests {
                 let _ = signal
                     .wait_timeout_while(guard, Duration::from_secs(3), |open| !*open)
                     .unwrap();
-                Ok((None, None))
+                Ok((None, Ok(None)))
             })
         };
         let mut world = fake_world(1, load);
@@ -2903,7 +3024,10 @@ mod tests {
             let calls = Arc::clone(&calls);
             Arc::new(move |pos| {
                 calls.fetch_add(1, Ordering::Relaxed);
-                Ok((Some((chunk(pos, DATA_VERSION), Vec::new(), false)), None))
+                Ok((
+                    Some((chunk(pos, DATA_VERSION), Vec::new(), false)),
+                    Ok(None),
+                ))
             })
         };
         let save = {
@@ -2964,7 +3088,12 @@ mod tests {
     fn chunks_leaving_the_views_are_saved_together_and_a_region_has_one_save_at_a_time() {
         let gate = Arc::new((Mutex::new(false), Condvar::new()));
         let jobs = Arc::new(Mutex::new(Vec::new()));
-        let load = Arc::new(|pos| Ok((Some((chunk(pos, DATA_VERSION), Vec::new(), false)), None)));
+        let load = Arc::new(|pos| {
+            Ok((
+                Some((chunk(pos, DATA_VERSION), Vec::new(), false)),
+                Ok(None),
+            ))
+        });
         let save = {
             let gate = Arc::clone(&gate);
             let jobs = Arc::clone(&jobs);
@@ -3029,7 +3158,7 @@ mod tests {
         let load = Arc::new(|pos| {
             let mut chunk = chunk(pos, DATA_VERSION);
             chunk.rest.insert("Status", "minecraft:features");
-            Ok((Some((chunk, Vec::new(), false)), None))
+            Ok((Some((chunk, Vec::new(), false)), Ok(None)))
         });
         let mut world = fake_world(2, load);
         world.generates = true;
@@ -3114,7 +3243,7 @@ mod tests {
             let load = Arc::new(|pos| {
                 let mut chunk = chunk(pos, DATA_VERSION);
                 chunk.rest.insert("Status", FEATURES);
-                Ok((Some((chunk, Vec::new(), false)), None))
+                Ok((Some((chunk, Vec::new(), false)), Ok(None)))
             });
             let mut world = fake_world_with_save(2, load, save);
             world.generates = true;
@@ -3156,7 +3285,12 @@ mod tests {
         let gate = Arc::new((Mutex::new(false), Condvar::new()));
         let (started, received) = mpsc::channel();
         let writes = Arc::new(Mutex::new(HashSet::new()));
-        let load = Arc::new(|pos| Ok((Some((chunk(pos, DATA_VERSION), Vec::new(), false)), None)));
+        let load = Arc::new(|pos| {
+            Ok((
+                Some((chunk(pos, DATA_VERSION), Vec::new(), false)),
+                Ok(None),
+            ))
+        });
         let save = {
             let gate = Arc::clone(&gate);
             let writes = Arc::clone(&writes);
@@ -3198,7 +3332,12 @@ mod tests {
     #[test]
     fn a_failed_save_keeps_the_chunk_dirty_for_a_retry() {
         let attempts = Arc::new(AtomicUsize::new(0));
-        let load = Arc::new(|pos| Ok((Some((chunk(pos, DATA_VERSION), Vec::new(), false)), None)));
+        let load = Arc::new(|pos| {
+            Ok((
+                Some((chunk(pos, DATA_VERSION), Vec::new(), false)),
+                Ok(None),
+            ))
+        });
         let save = {
             let attempts = Arc::clone(&attempts);
             Arc::new(move |_: &SaveJob| {
@@ -3226,6 +3365,53 @@ mod tests {
         world.flush().unwrap();
         assert!(world.changes.is_empty());
         assert_eq!(attempts.load(Ordering::Relaxed), 2);
+    }
+
+    #[test]
+    fn shutdown_still_saves_healthy_regions_after_load_and_write_failures() {
+        let writes = Arc::new(Mutex::new(HashSet::new()));
+        let load = Arc::new(|pos| {
+            Ok((
+                Some((chunk(pos, DATA_VERSION), Vec::new(), false)),
+                Ok(None),
+            ))
+        });
+        let save = {
+            let writes = Arc::clone(&writes);
+            Arc::new(move |job: &SaveJob| {
+                let pos = job.snapshots[0].pos;
+                if pos.x == 0 {
+                    return Err(io::Error::other("cannot write region"));
+                }
+                writes.lock().unwrap().insert(pos);
+                Ok(())
+            })
+        };
+        let mut world = fake_world_with_save(1, load, save);
+        let positions: Vec<_> = (0..=(QUEUE_CAPACITY as i32 + 2))
+            .map(|region| ChunkPos {
+                x: region * 32,
+                z: 0,
+            })
+            .collect();
+        load_chunks(&mut world, &positions);
+        for &pos in &positions {
+            world.chunk_mut(pos).unwrap().rest.insert("Marker", 1);
+        }
+        let damaged = ChunkPos { x: -1, z: 0 };
+        world.chunks.insert(
+            damaged,
+            ChunkState::Failed(io::Error::other("cannot read entities")),
+        );
+        world.entities.changed_chunks.insert(damaged);
+
+        assert!(world.flush().is_err());
+        assert_eq!(
+            *writes.lock().unwrap(),
+            positions[1..].iter().copied().collect()
+        );
+        assert!(world.changes.contains_key(&positions[0]));
+        assert!(world.entities.changed_chunks.contains(&damaged));
     }
 
     #[test]
@@ -3694,7 +3880,12 @@ mod tests {
                 Ok(())
             })
         };
-        let load = Arc::new(|pos| Ok((Some((chunk(pos, DATA_VERSION), Vec::new(), false)), None)));
+        let load = Arc::new(|pos| {
+            Ok((
+                Some((chunk(pos, DATA_VERSION), Vec::new(), false)),
+                Ok(None),
+            ))
+        });
         let mut world = fake_world_with_save(1, load, save);
         let pos = ChunkPos { x: 0, z: 0 };
         load_chunks(&mut world, &[pos]);
@@ -4220,6 +4411,98 @@ mod tests {
             hotbar(&game, "minecraft:diamond_pickaxe")
         );
         assert_eq!(damage(&game), Some(Nbt::Int(1)));
+    }
+
+    #[test]
+    fn block_actions_require_a_valid_sequence_and_current_spawn_permissions() {
+        let pos = ChunkPos { x: 0, z: 0 };
+        let mut world = fake_world(
+            1,
+            Arc::new(|pos| {
+                Ok((
+                    Some((chunk(pos, DATA_VERSION), Vec::new(), false)),
+                    Ok(None),
+                ))
+            }),
+        );
+        load_chunks(&mut world, &[pos]);
+        let permissions = crate::BlockPermissions::new(16);
+        permissions.set_operators([(2, 2)]);
+        world.block_permissions = permissions.clone();
+        let block = BlockPos { x: 1, y: -49, z: 0 };
+        let states = block_states();
+        let dirt = states.default_state("minecraft:dirt").unwrap();
+        let command = states.default_state("minecraft:command_block").unwrap();
+        let lever = states.default_state("minecraft:lever").unwrap();
+        let air = states.default_state("minecraft:air").unwrap();
+        world.set_block_state(block, dirt).unwrap();
+        let mut game = Game {
+            pending: Vec::new(),
+            players: Vec::new(),
+            online_players: Arc::default(),
+            world: Some(world),
+            viewers: Vec::new(),
+            stop: None,
+        };
+        let (sender, _output) = crate::player::output_channel();
+        game.join(1, profile(), (2, 2), true, sender, None);
+        let player = &mut game.players[0];
+        player.player.position.x = 0.5;
+        player.player.position.y = -49.0;
+        player.player.position.z = 0.5;
+        player.awaiting_teleport = None;
+
+        game.dig(0, block::DigAction::Start, block, 0);
+        assert_eq!(game.block_at(block), dirt);
+        permissions.set_operators([(1, 2)]);
+        game.world
+            .as_mut()
+            .unwrap()
+            .set_block_state(block, command)
+            .unwrap();
+        game.dig(0, block::DigAction::Start, block, -1);
+        assert_eq!(game.block_at(block), command);
+        assert!(game.players[0].disconnecting);
+        game.players[0].disconnecting = false;
+        game.dig(0, block::DigAction::Start, block, 1);
+        assert_eq!(game.block_at(block), air);
+
+        game.world
+            .as_mut()
+            .unwrap()
+            .set_block_state(block, lever)
+            .unwrap();
+        game.use_item_on(
+            0,
+            false,
+            block,
+            harpas_core::block_behavior::Face::Up,
+            [0.5; 3],
+            -1,
+        );
+        assert_eq!(game.block_at(block), lever);
+        assert!(game.players[0].disconnecting);
+    }
+
+    #[test]
+    fn creative_inventory_drops_have_a_per_player_budget() {
+        let mut game = Game {
+            pending: Vec::new(),
+            players: Vec::new(),
+            online_players: Arc::default(),
+            world: Some(fake_world(1, Arc::new(|_| Ok((None, Ok(None)))))),
+            viewers: Vec::new(),
+            stop: None,
+        };
+        let (sender, _output) = crate::player::output_channel();
+        game.join(1, profile(), (2, 2), true, sender, None);
+        for _ in 0..12 {
+            game.set_creative_slot(0, -1, item_stack(1));
+        }
+        assert_eq!(game.world.as_ref().unwrap().entities.order.len(), 10);
+        crate::TickWork::connections(&mut game);
+        game.set_creative_slot(0, -1, item_stack(1));
+        assert_eq!(game.world.as_ref().unwrap().entities.order.len(), 11);
     }
 
     #[test]
@@ -4934,6 +5217,11 @@ mod tests {
             .as_mut()
             .unwrap()
             .set_shape_updates(shape_updates());
+        let codec = Arc::new(ItemCodec::new(&["minecraft:custom_name".to_owned()]));
+        game.world
+            .as_mut()
+            .unwrap()
+            .set_item_codec(Arc::clone(&codec));
         let mut number = 1;
         tick(&mut game, number);
         wait_until(|| {
@@ -4971,10 +5259,24 @@ mod tests {
             ..game.players[0].player.position
         };
         received.try_iter().for_each(drop);
-        let stack = |name: &str, count| ItemStack {
-            item: items().id(name).unwrap(),
-            count,
-            components: Arc::default(),
+        let stack = |name: &str, count| {
+            if name == "minecraft:oak_planks" {
+                return codec
+                    .read(&Compound::from_iter([
+                        ("id", Nbt::from(name)),
+                        ("count", Nbt::Int(count)),
+                        (
+                            "components",
+                            Compound::from_iter([("minecraft:custom_name", "Named planks")]).into(),
+                        ),
+                    ]))
+                    .unwrap();
+            }
+            ItemStack {
+                item: items().id(name).unwrap(),
+                count,
+                components: Arc::default(),
+            }
         };
         let mut sequence = 0;
         let mut place =
@@ -5003,7 +5305,7 @@ mod tests {
         let block = |game: &Game, pos| game.world.as_ref().unwrap().block_state(pos).unwrap();
         let top = [0.5, 1.0, 0.5];
 
-        // A block without properties, on the floor; the clicked block and the one beside the face are sent back.
+        // Named planks can still be placed; the clicked block and the one beside the face are sent back.
         place(
             &mut game,
             "minecraft:oak_planks",
@@ -5293,9 +5595,10 @@ mod tests {
 
         let folder = Folder::new();
         let pos = ChunkPos { x: 0, z: 0 };
-        save(&folder, &[(pos, DATA_VERSION)]);
+        let adjacent = ChunkPos { x: 1, z: 0 };
+        save(&folder, &[(pos, DATA_VERSION), (adjacent, DATA_VERSION)]);
         let mut world = World::open(&folder.0, BIOMES).unwrap();
-        load_chunks(&mut world, &[pos]);
+        load_chunks(&mut world, &[pos, adjacent]);
         let mut spawn = |id, x, count, age, pickup_delay| {
             let stack = ItemStack {
                 item: harpas_core::item::items().id("minecraft:stone").unwrap(),
@@ -5315,8 +5618,8 @@ mod tests {
             world.entities.tick_count[slot] = 39;
             handle
         };
-        let larger = spawn(1000, 8.5, 50, 20, 15);
-        let smaller = spawn(1001, 8.6, 30, 10, 10);
+        let larger = spawn(1000, 15.9, 50, 20, 15);
+        let smaller = spawn(1001, 16.1, 30, 10, 10);
         let too_large = spawn(1002, 10.5, 50, 20, 9);
         let would_overflow = spawn(1003, 10.6, 31, 10, 12);
         world.tick_entities(&[]);
@@ -7613,10 +7916,14 @@ mod tests {
         assert_eq!(entity_document(&folder, from).items.len(), 1);
         world.tick_entities(&[]);
         assert!(world.entities.position[world.entities.slot(h)][0] > 0.0);
-        world.flush().unwrap();
+        // The source unloading also saves the destination, which is still wanted.
+        world.unload_save_delay = Duration::ZERO;
+        wait_until(|| {
+            world.update([into]).unwrap();
+            world.chunk(from).is_none()
+        });
         assert!(entity_document(&folder, from).items.is_empty());
         assert_eq!(entity_document(&folder, into).items.len(), 1);
-        world.unload_save_delay = Duration::ZERO;
         world.update([]).unwrap();
         assert!(world.entities.order.is_empty());
         load_chunks(&mut world, &[into, from]);
@@ -7637,6 +7944,107 @@ mod tests {
         world.flush().unwrap();
         assert_eq!(entity_document(&folder, from).items.len(), 1);
         assert!(entity_document(&folder, into).items.is_empty());
+    }
+
+    #[test]
+    fn a_failed_entity_write_preserves_both_regions_and_saves_terrain() {
+        let from = ChunkPos { x: -1, z: 0 };
+        let into = ChunkPos { x: 0, z: 0 };
+        for blocked in [from, into] {
+            let folder = Folder::new();
+            save(&folder, &[(from, DATA_VERSION), (into, DATA_VERSION)]);
+            let mut world = World::open(&folder.0, BIOMES).unwrap();
+            load_chunks(&mut world, &[from, into]);
+            let item = world.add_item(
+                7000,
+                [-0.05, 70.0, 8.0],
+                [0.2, 0.0, 0.0],
+                ItemEntity::new(item_stack(4)),
+            );
+            world.flush().unwrap();
+            let uuid = entity_document(&folder, from).items[0].uuid;
+            let dir = dimension_dir(&folder.0, "minecraft:overworld").join("entities");
+            let external = format!("c.{}.{}.mcc", blocked.x, blocked.z);
+            fs::create_dir(dir.join(&external)).unwrap();
+            world.tick_entities(&[]);
+            assert!(world.entities.position[world.entities.slot(item)][0] > 0.0);
+            world.chunk_mut(into).unwrap().rest.insert("Marker", 42);
+
+            assert!(world.flush().unwrap_err().to_string().contains(&external));
+            assert_eq!(entity_document(&folder, from).items[0].uuid, uuid);
+            assert!(read_entity_chunk(&dir, into.x, into.z).unwrap().is_none());
+            let saved = read_chunk(&folder.region_dir(), into.x, into.z)
+                .unwrap()
+                .unwrap();
+            assert_eq!(saved.get("Marker"), Some(&Nbt::Int(42)));
+        }
+    }
+
+    #[test]
+    fn an_unreadable_destination_preserves_the_last_saved_item_and_keeps_terrain_edits() {
+        let folder = Folder::new();
+        let from = ChunkPos { x: -1, z: 0 };
+        let into = ChunkPos { x: 0, z: 0 };
+        save(&folder, &[(from, DATA_VERSION), (into, DATA_VERSION)]);
+        let mut world = World::open(&folder.0, BIOMES).unwrap();
+        load_chunks(&mut world, &[from]);
+        let item = world.add_item(
+            7000,
+            [-0.05, 70.0, 8.0],
+            [0.2, 0.0, 0.0],
+            ItemEntity::new(item_stack(4)),
+        );
+        world.flush().unwrap();
+        let uuid = entity_document(&folder, from).items[0].uuid;
+        let entity_file =
+            dimension_dir(&folder.0, "minecraft:overworld").join("entities/r.0.0.mca");
+        fs::write(&entity_file, b"damaged").unwrap();
+        world.tick_entities(&[]);
+        assert!(world.entities.position[world.entities.slot(item)][0] > 0.0);
+        world.autosave().unwrap();
+        assert!(!world.saving_entities);
+        world.chunk_mut(from).unwrap().rest.insert("Marker", 42);
+
+        assert!(
+            world
+                .flush()
+                .unwrap_err()
+                .to_string()
+                .contains("Cannot load entities")
+        );
+        assert_eq!(entity_document(&folder, from).items[0].uuid, uuid);
+        assert_eq!(fs::read(entity_file).unwrap(), b"damaged");
+        let saved = read_chunk(&folder.region_dir(), from.x, from.z)
+            .unwrap()
+            .unwrap();
+        assert_eq!(saved.get("Marker"), Some(&Nbt::Int(42)));
+    }
+
+    #[test]
+    fn generated_terrain_is_saved_even_when_its_entities_cannot_be_loaded() {
+        let writes = Arc::new(Mutex::new(Vec::new()));
+        let save = {
+            let writes = Arc::clone(&writes);
+            Arc::new(move |job: &SaveJob| {
+                for snapshot in &job.snapshots {
+                    assert!(snapshot.chunk.is_some());
+                    assert!(snapshot.entities.is_none());
+                    writes.lock().unwrap().push(snapshot.pos);
+                }
+                Ok(())
+            })
+        };
+        let load = Arc::new(|pos| {
+            Ok((
+                Some((chunk(pos, DATA_VERSION), Vec::new(), true)),
+                Err(io::Error::other("bad entity region")),
+            ))
+        });
+        let mut world = fake_world_with_save(1, load, save);
+        let pos = ChunkPos { x: 0, z: 0 };
+        world.update([pos]).unwrap();
+        assert!(world.flush().is_err());
+        assert_eq!(*writes.lock().unwrap(), [pos]);
     }
 
     #[test]
@@ -7735,7 +8143,12 @@ mod tests {
                 Ok(())
             })
         };
-        let load = Arc::new(|pos| Ok((Some((chunk(pos, DATA_VERSION), Vec::new(), false)), None)));
+        let load = Arc::new(|pos| {
+            Ok((
+                Some((chunk(pos, DATA_VERSION), Vec::new(), false)),
+                Ok(None),
+            ))
+        });
         let mut world = fake_world_with_save(1, load, save);
         let pos = ChunkPos { x: 0, z: 0 };
         load_chunks(&mut world, &[pos]);

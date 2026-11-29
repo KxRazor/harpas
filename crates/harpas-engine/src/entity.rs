@@ -10,7 +10,7 @@
 //! Item entities are saved by the world with their current chunk. Players in the same list, the push of
 //! flowing water, blocks that slow entities inside them, beds' bounce and fire-resistant items follow later.
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use harpas_core::block::block_states;
@@ -209,6 +209,9 @@ pub(crate) struct Entities {
 
 /// A box in world coordinates: its lower and upper corners.
 type Aabb = [[f64; 3]; 2];
+
+// Indices refer to the tick's ordered snapshot, even after an item changes chunks.
+type ItemChunks = HashMap<ChunkPos, BTreeSet<usize>>;
 
 fn animal_height(species: AnimalSpecies) -> f64 {
     match species {
@@ -753,7 +756,8 @@ impl World {
     }
 
     /// `ItemEntity.tick`; returns whether the item is still there.
-    fn tick_item(&mut self, handle: EntityHandle) -> bool {
+    fn tick_item(&mut self, order: &[EntityHandle], index: usize, chunks: &mut ItemChunks) -> bool {
+        let handle = order[index];
         let i = self.entities.slot(handle);
         let Some(item) = self.entities.item(handle) else {
             return false;
@@ -839,10 +843,16 @@ impl World {
         }
         let old = self.entities.old_position[i];
         let now = self.entities.position[i];
+        let from = ChunkPos::at(old[0], old[2]);
+        let to = ChunkPos::at(now[0], now[2]);
+        if from != to {
+            chunks.get_mut(&from).expect("indexed item").remove(&index);
+            chunks.entry(to).or_default().insert(index);
+        }
         let moved = (0..3).any(|a| floor(old[a]) != floor(now[a]));
         let rate = if moved { 2 } else { 40 };
         if self.entities.tick_count[i] % rate == 0 {
-            self.merge_with_neighbours(handle);
+            self.merge_with_neighbours(handle, order, chunks);
             if !self.entities.contains(handle) {
                 return true;
             }
@@ -980,7 +990,12 @@ impl World {
 
     /// `ItemEntity.mergeWithNeighbours`: the stacks of the same item within half a block merge into the larger
     /// one.
-    fn merge_with_neighbours(&mut self, handle: EntityHandle) {
+    fn merge_with_neighbours(
+        &mut self,
+        handle: EntityHandle,
+        order: &[EntityHandle],
+        chunks: &ItemChunks,
+    ) {
         if !self
             .entities
             .item(handle)
@@ -994,19 +1009,31 @@ impl World {
             [b[0][0] - 0.5, b[0][1], b[0][2] - 0.5],
             [b[1][0] + 0.5, b[1][1], b[1][2] + 0.5],
         ];
-        let others: Vec<EntityHandle> = self
-            .entities
-            .order
-            .iter()
-            .copied()
-            .filter(|&other| {
-                other != handle && {
-                    let o = self.entities.item_box(self.entities.slot(other));
-                    (0..3).all(|a| o[0][a] < area[1][a] && area[0][a] < o[1][a])
-                }
-            })
-            .collect();
-        for other in others {
+        let half = ITEM_SIZE / 2.0;
+        let min = ChunkPos::at(area[0][0] - half, area[0][2] - half);
+        let max = ChunkPos::at(area[1][0] + half, area[1][2] + half);
+        let mut nearby = Vec::new();
+        for x in min.x..=max.x {
+            for z in min.z..=max.z {
+                nearby.extend(
+                    chunks
+                        .get(&ChunkPos { x, z })
+                        .into_iter()
+                        .flatten()
+                        .copied()
+                        .filter(|&index| {
+                            let other = order[index];
+                            if other == handle || !self.entities.contains(other) {
+                                return false;
+                            }
+                            let bounds = self.entities.item_box(self.entities.slot(other));
+                            (0..3).all(|a| bounds[0][a] < area[1][a] && area[0][a] < bounds[1][a])
+                        }),
+                );
+            }
+        }
+        nearby.sort_unstable();
+        for other in nearby.into_iter().map(|index| order[index]) {
             if !self.entities.item(other).is_some_and(ItemEntity::mergeable) {
                 continue;
             }
@@ -1051,7 +1078,15 @@ impl World {
     /// Runs the tick of every entity whose chunk a player sees, in order, and removes expired entities
     /// (`entityTickList.forEach(tickNonPassenger)`). Returns the entities removed.
     pub(crate) fn tick_entities(&mut self, players: &[PlayerState]) -> Vec<RemovedEntity> {
-        for handle in self.entities.order.clone() {
+        let order = self.entities.order.clone();
+        let mut chunks = ItemChunks::new();
+        for (index, &handle) in order.iter().enumerate() {
+            if self.entities.item(handle).is_some() {
+                let [x, _, z] = self.entities.position[self.entities.slot(handle)];
+                chunks.entry(ChunkPos::at(x, z)).or_default().insert(index);
+            }
+        }
+        for (index, &handle) in order.iter().enumerate() {
             if !self.entities.contains(handle) {
                 continue;
             }
@@ -1065,7 +1100,7 @@ impl World {
             }
             let changed = match self.entities.kind[i].as_mut().expect("live entity") {
                 Kind::Item(_) => {
-                    if !self.tick_item(handle) {
+                    if !self.tick_item(&order, index, &mut chunks) {
                         self.entities.remove(handle);
                     }
                     true

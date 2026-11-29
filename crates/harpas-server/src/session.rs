@@ -191,22 +191,10 @@ fn parse_profile(json: &str) -> Option<Player> {
     })
 }
 
-/// A UUID with dashes, as vanilla logs it.
-pub fn format_uuid(uuid: u128) -> String {
-    let hex = format!("{uuid:032x}");
-    format!(
-        "{}-{}-{}-{}-{}",
-        &hex[..8],
-        &hex[8..12],
-        &hex[12..16],
-        &hex[16..20],
-        &hex[20..]
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use harpas_core::format_uuid;
 
     #[test]
     fn chat_keys_are_asked_for_again_until_they_load() {

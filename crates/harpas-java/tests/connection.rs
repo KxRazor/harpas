@@ -80,7 +80,9 @@ fn login_disconnect_reason(output: &[u8]) -> String {
 #[test]
 fn server_list_ping() {
     let info = ServerInfo::default();
-    let mut connection = new_connection();
+    let mut connection = Connection::with_entity_ids(Arc::new(ServerKey::generate()), || {
+        panic!("status must not allocate an entity ID")
+    });
     let bytes = [
         handshake(775, handshaking::Intent::Status),
         status_request(),

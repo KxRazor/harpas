@@ -5,12 +5,62 @@
 //! player data are gzip NBT files saved with a backup (`crate::file`). Generation settings, including the seed,
 //! live separately in `data/minecraft/world_gen_settings.dat`. Design: `docs/world.md`.
 
+use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
 
+use harpas_core::format_uuid;
 use harpas_core::nbt::{Compound, Nbt};
 
 use crate::file::{self, Source};
+
+/// Takes the same exclusive world lock as vanilla. Keep the returned file open through the last save.
+/// On Unix platforms without open-file-description locks, open the world only once per process.
+pub fn lock_world(world: &Path) -> io::Result<File> {
+    fs::create_dir_all(world)?;
+    let path = world.join("session.lock");
+    let file = match OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .open(&path)
+    {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+            file::open_regular(&path, OpenOptions::new().read(true).write(true))?
+        }
+        Err(error) => return Err(error),
+    };
+    #[cfg(unix)]
+    {
+        use std::os::fd::AsRawFd;
+        use std::os::unix::fs::MetadataExt;
+
+        if file.metadata()?.nlink() != 1 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "session.lock must not have hard links",
+            ));
+        }
+
+        // Java FileChannel uses a POSIX record lock, which does not conflict with flock on Linux.
+        // SAFETY: flock contains only integer fields. Zero start and length cover the entire file.
+        let mut lock: libc::flock = unsafe { std::mem::zeroed() };
+        lock.l_type = libc::F_WRLCK as _;
+        lock.l_whence = libc::SEEK_SET as _;
+        #[cfg(target_os = "linux")]
+        let command = libc::F_OFD_SETLK;
+        #[cfg(not(target_os = "linux"))]
+        let command = libc::F_SETLK;
+        // SAFETY: the open file descriptor and pointer to the record are valid for this call.
+        if unsafe { libc::fcntl(file.as_raw_fd(), command, &lock) } == -1 {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    #[cfg(not(unix))]
+    file.try_lock()?;
+    Ok(file)
+}
 
 /// The folder of the dimension `id`, such as `minecraft:overworld`, in the world folder `world`. An ID without
 /// a namespace is in `minecraft`.
@@ -174,15 +224,7 @@ pub fn write_world_gen_settings(world: &Path, root: &Compound) -> io::Result<()>
 
 /// `players/data/<uuid>.dat`, with the UUID in its hyphenated form.
 fn player_path(world: &Path, uuid: u128) -> io::Result<PathBuf> {
-    let hex = format!("{uuid:032x}");
-    let name = format!(
-        "{}-{}-{}-{}-{}.dat",
-        &hex[..8],
-        &hex[8..12],
-        &hex[12..16],
-        &hex[16..20],
-        &hex[20..]
-    );
+    let name = format!("{}.dat", format_uuid(uuid));
     Ok(file::checked_dir(world, Path::new("players/data"))?.join(name))
 }
 
@@ -208,6 +250,20 @@ mod tests {
     use flate2::write::GzEncoder;
 
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn the_session_lock_cannot_alias_another_world_file() {
+        let folder = Folder::new();
+        let level = folder.0.join("level.dat");
+        fs::write(&level, b"world data").unwrap();
+        fs::hard_link(&level, folder.0.join("session.lock")).unwrap();
+        assert_eq!(
+            lock_world(&folder.0).unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+        assert_eq!(fs::read(level).unwrap(), b"world data");
+    }
 
     /// A world folder that is removed when dropped.
     struct Folder(PathBuf);

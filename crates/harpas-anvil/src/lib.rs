@@ -21,12 +21,14 @@ pub use chunk::{Chunk, ChunkSection, check_biome_registry};
 pub use file::Source;
 pub use journal::{Recovery, recover};
 pub use maps::MapFiles;
-pub use region::{Region, read_chunk, read_entity_chunk, region_of, write_chunks};
+pub use region::{
+    Region, read_chunk, read_entity_chunk, region_of, write_chunks, write_entity_chunks,
+};
 pub use version::{
     DATA_VERSION, MINECRAFT_VERSION, SUPPORTED, VersionError, check_chunk, check_level,
 };
 pub use world::{
-    checked_dimension_dir, dimension_dir, open_or_create_world_gen_settings, overworld_spawn,
-    read_game_rules, read_level, read_player, read_world_gen_settings, read_world_seed,
-    write_level, write_player, write_world_gen_settings,
+    checked_dimension_dir, dimension_dir, lock_world, open_or_create_world_gen_settings,
+    overworld_spawn, read_game_rules, read_level, read_player, read_world_gen_settings,
+    read_world_seed, write_level, write_player, write_world_gen_settings,
 };

@@ -141,10 +141,15 @@ fn bedrock_like_client_exchanges_batches() {
     // And one from the server.
     let reply: Vec<u8> = (0..12_345u32).map(|i| (i * 3) as u8).collect();
     assert!(server.send(peer, &reply));
-    run(&mut client, &mut server, &mut now, |client, _| {
-        !client.received.is_empty()
+    // An oversized batch or one that cannot fit in the remaining buffer leaves no partial segments.
+    assert!(!server.send(peer, &vec![0; 200_000]));
+    assert!(!server.send(peer, &vec![1; 120_000]));
+    assert!(server.send(peer, b"next"));
+    let events = run(&mut client, &mut server, &mut now, |client, _| {
+        client.received.len() == 2
     });
-    assert_eq!(client.received, [reply]);
+    assert!(events.is_empty());
+    assert_eq!(client.received, [reply, b"next".to_vec()]);
 }
 
 #[test]

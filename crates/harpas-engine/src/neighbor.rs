@@ -2,18 +2,17 @@
 //! `updateNeighborsAt`, `BlockStateBase.updateNeighbourShapes` and `CollectingNeighborUpdater`).
 //!
 //! When a block changes with [`UPDATE_NEIGHBORS`], each of its six neighbors is told (`neighborChanged`), in the
-//! order west, east, down, up, north, south; liquids and redstone lamps react so far. Then, unless the shape is known, each
-//! neighbor is asked for its new shape (`updateShape`) against the new block, in the order west, east, north,
+//! order west, east, down, up, north, south; liquids, redstone wire and lamps react so far. Unless the shape
+//! is known, each neighbor is then asked for its new shape (`updateShape`) in the order west, east, north,
 //! south, down, up. Every update a change adds runs before the next update of the change that caused it, the
 //! first added first, as the collecting updater pushes them. A neighbor whose shape becomes air breaks
 //! (`Level.destroyBlock`): its particles and sound play, it leaves the fluid it held, and it updates its
 //! neighbors. The shape rules of each block are those `harpas-worldgen` ports for features and structures
 //! (`ShapeUpdates`); a liquid, or a block that holds water, also schedules its fluid's tick.
 //!
-//! Not done yet: other blocks that react to their neighbors, the indirect shape updates of redstone wire,
-//! `onPlace` for blocks other than liquids, `affectNeighborsAfterRemoval` for blocks other than levers, and
-//! drops. Vanilla loads a chunk that an update reaches; here a block next to a chunk that is not loaded
-//! keeps its shape, so that it is never broken for missing support the server has not read.
+//! Not done yet: other blocks that react to their neighbors and vertical wire connections.
+//! Vanilla loads a chunk that an update reaches; here a block next to an unloaded chunk keeps its shape
+//! when the update needs an unread neighbor.
 
 use std::io;
 
@@ -26,7 +25,7 @@ use log::error;
 use crate::block::{self, BlockPos};
 use crate::chest::CHEST;
 use crate::furnace::{FURNACE, Furnace};
-use crate::redstone::{LAMP, LEVER, powered_lever};
+use crate::redstone::{LAMP, LEVER, WIRE, powered_lever, supports_wire};
 use crate::world::{ChunkState, World};
 
 /// `Block.UPDATE_NEIGHBORS`: run neighbor updates around the change.
@@ -73,7 +72,8 @@ struct ShapeUpdate {
 #[derive(Debug, Clone, Copy)]
 struct NeighborUpdates {
     source: BlockPos,
-    state: u32,
+    /// Ordinary block changes stop when superseded; explicit redstone notifications do not.
+    expected_state: Option<u32>,
     /// The next direction, in [`UPDATE_ORDER`].
     next: usize,
 }
@@ -255,11 +255,26 @@ impl World {
         if flags & UPDATE_NEIGHBORS != 0 && new_name != LEVER && powered_lever(old) {
             self.update_lever_neighbors(pos, old);
         }
+        if flags & UPDATE_NEIGHBORS != 0 && old_name == Some(WIRE) && new_name != WIRE {
+            self.update_wire_neighbors(pos);
+        }
         // `onPlace`, as the chunk sets the block.
         self.liquid_changed(pos, state, delay);
-        if self.block_state(pos) != Some(state) {
+        let placed_wire =
+            flags & UPDATE_NEIGHBORS != 0 && new_name == WIRE && old_name != Some(WIRE);
+        if placed_wire && self.block_state(pos) == Some(state) {
+            let power_changed = self.update_wire_power(pos, state);
+            if !power_changed {
+                self.update_wire_neighbors(pos);
+            }
+        }
+        let Some(current) = self.block_state(pos) else {
+            return Ok(true);
+        };
+        if current != state && !(placed_wire && block_states().name(current) == Some(WIRE)) {
             return Ok(true);
         }
+        let state = current;
         if flags & UPDATE_CLIENTS != 0 {
             self.block_changed(pos);
         }
@@ -326,15 +341,19 @@ impl World {
     /// `Level.updateNeighborsAt`.
     pub(crate) fn update_neighbors_at(&mut self, pos: BlockPos) {
         if let Some(state) = self.block_state(pos) {
-            self.add_and_run(
-                pos,
-                Entry::Neighbors(NeighborUpdates {
-                    source: pos,
-                    state,
-                    next: 0,
-                }),
-            );
+            self.notify_neighbors(pos, Some(state));
         }
+    }
+
+    pub(crate) fn notify_neighbors(&mut self, pos: BlockPos, expected_state: Option<u32>) {
+        self.add_and_run(
+            pos,
+            Entry::Neighbors(NeighborUpdates {
+                source: pos,
+                expected_state,
+                next: 0,
+            }),
+        );
     }
 
     /// `CollectingNeighborUpdater.addAndRun`.
@@ -375,7 +394,9 @@ impl World {
                         false
                     }
                     Entry::Neighbors(mut updates) => {
-                        if self.block_state(updates.source) != Some(updates.state) {
+                        if let Some(state) = updates.expected_state
+                            && self.block_state(updates.source) != Some(state)
+                        {
                             self.updater.stack.remove(top);
                             break;
                         }
@@ -398,19 +419,16 @@ impl World {
         self.updater.count = 0;
     }
 
-    /// `NeighborUpdater.executeUpdate`: the block's `neighborChanged`, for liquids and redstone lamps.
+    /// `NeighborUpdater.executeUpdate`: the block's `neighborChanged`.
     fn neighbor_changed(&mut self, pos: BlockPos) {
-        if let Some(state) = self.block_state(pos)
-            && block_states().name(state) == Some(LAMP)
-        {
-            self.update_lamp(pos, state);
+        let Some(state) = self.block_state(pos) else {
             return;
-        }
-        if !self.neighborhood_loaded(pos) {
-            return;
-        }
-        if let Some(state) = self.block_state(pos) {
-            self.liquid_changed(pos, state, None);
+        };
+        match block_states().name(state) {
+            Some(LAMP) => self.update_lamp(pos, state),
+            Some(WIRE) => self.wire_neighbor_changed(pos, state),
+            _ if self.neighborhood_loaded(pos) => self.liquid_changed(pos, state, None),
+            _ => {}
         }
     }
 
@@ -422,12 +440,18 @@ impl World {
         let Some(state) = self.block_state(update.pos) else {
             return;
         };
-        let is_chest = block_states().name(state) == Some(CHEST);
-        if !is_chest && !self.neighborhood_loaded(update.pos) {
+        let name = block_states().name(state);
+        if !matches!(name, Some(CHEST | WIRE)) && !self.neighborhood_loaded(update.pos) {
             return;
         }
         self.fluid_shape_update(update.pos, state, update.neighbor_state);
-        let new = if is_chest {
+        let new = if name == Some(WIRE) {
+            match update.direction {
+                Direction::Down if !supports_wire(update.neighbor_state) => block::removed(state),
+                Direction::Down | Direction::Up => state,
+                _ => self.wire_shape(update.pos, state, false),
+            }
+        } else if name == Some(CHEST) {
             // The chest rule only reads this neighbor, even at a chunk edge.
             chest_shape(state, update.direction, update.neighbor_state)
         } else {
@@ -454,12 +478,15 @@ impl World {
                 update.recursion,
             );
         } else {
-            self.set_block(
+            let changed = self.set_block(
                 update.pos,
                 new,
                 update.flags & !UPDATE_SUPPRESS_DROPS,
                 update.recursion,
             );
+            if changed && name == Some(WIRE) {
+                self.update_wire_neighbors(update.pos);
+            }
         }
     }
 

@@ -31,6 +31,14 @@ fn spread(position: [i32; 3]) -> u32 {
     h ^ (h >> 16)
 }
 
+/// Orders distinct positions as Java's `HashSet<BlockPos>` would visit them, without allocating.
+/// Below the bucket growth threshold, the table stays at its initial capacity. The stable sort
+/// keeps insertion order within each bucket.
+pub fn sort_small_block_positions<const N: usize>(positions: &mut [[i32; 3]; N]) {
+    const { assert!(N < TREEIFY_LENGTH) };
+    positions.sort_by_key(|&position| spread(position) as usize & (INITIAL_CAPACITY - 1));
+}
+
 /// A `HashSet<BlockPos>` with Java's iteration order.
 #[derive(Debug, Clone, Default)]
 pub struct BlockPosSet {
@@ -129,6 +137,7 @@ impl BlockPosSet {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::shape_update::Direction;
 
     #[test]
     fn hash_codes_match_vec3i() {
@@ -141,6 +150,22 @@ mod tests {
                 .wrapping_mul(31)
                 .wrapping_sub(30_000_000)
         );
+    }
+
+    #[test]
+    fn small_sort_keeps_hash_set_order_for_a_block_and_its_neighbors() {
+        for origin in [[0, 64, 0], [-1, -64, -1], [-30_000_000, 319, 29_999_999]] {
+            let mut positions = [origin; 7];
+            for (neighbor, direction) in positions[1..].iter_mut().zip(Direction::ALL) {
+                *neighbor = direction.step(origin);
+            }
+            let mut set = BlockPosSet::new();
+            for position in positions {
+                assert!(set.insert(position));
+            }
+            sort_small_block_positions(&mut positions);
+            assert!(positions.into_iter().eq(set.iter()), "{origin:?}");
+        }
     }
 
     /// The iteration order Java 25 prints for a `HashSet` of positions with `Vec3i`'s hash code, after these

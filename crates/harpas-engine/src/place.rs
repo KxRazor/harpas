@@ -405,7 +405,7 @@ impl Game {
             return Some(with(block, &[("face", face), ("facing", facing.name())]));
         }
         if name == crate::redstone::LAMP {
-            let powered = self.world.as_ref()?.lever_signal(context.pos);
+            let powered = self.world.as_ref()?.lever_signal(context.pos) == Some(true);
             return Some(with(
                 block,
                 &[("lit", if powered { "true" } else { "false" })],

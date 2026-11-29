@@ -4,10 +4,10 @@ use harpas_core::block::block_states;
 use harpas_core::block_behavior::block_behavior;
 use harpas_worldgen::shape_update::Direction;
 
-use crate::block::BlockPos;
+use crate::block::{BlockPos, MAX_Y, MIN_Y};
 use crate::neighbor::{UPDATE_ALL, UPDATE_CLIENTS, UPDATE_LIMIT, step};
 use crate::place::{property, with};
-use crate::world::World;
+use crate::world::{ChunkState, World};
 
 pub(crate) const LEVER: &str = "minecraft:lever";
 pub(crate) const LAMP: &str = "minecraft:redstone_lamp";
@@ -51,23 +51,33 @@ impl World {
         }
     }
 
-    pub(crate) fn lever_signal(&self, pos: BlockPos) -> bool {
-        Direction::ALL.into_iter().any(|direction| {
+    /// Returns `None` when an unloaded chunk could still supply power.
+    pub(crate) fn lever_signal(&self, pos: BlockPos) -> Option<bool> {
+        let mut waiting_on_chunk = false;
+        let mut block_at = |pos: BlockPos| {
+            let state = self.block_state(pos);
+            waiting_on_chunk |= state.is_none()
+                && (MIN_Y..=MAX_Y).contains(&pos.y)
+                && !matches!(self.chunk(pos.chunk()), Some(ChunkState::Missing));
+            state
+        };
+        let powered = Direction::ALL.into_iter().any(|direction| {
             let neighbor = step(pos, direction);
-            self.block_state(neighbor).is_some_and(|state| {
+            block_at(neighbor).is_some_and(|state| {
                 powered_lever(state)
                     || (block_behavior().is_redstone_conductor(state)
                         && Direction::ALL.into_iter().any(|side| {
-                            self.block_state(step(neighbor, side)).is_some_and(|lever| {
+                            block_at(step(neighbor, side)).is_some_and(|lever| {
                                 powered_lever(lever) && connected_direction(lever) == Some(side)
                             })
                         }))
             })
-        })
+        });
+        (powered || !waiting_on_chunk).then_some(powered)
     }
 
     pub(crate) fn update_lamp(&mut self, pos: BlockPos, state: u32) {
-        let powered = self.lever_signal(pos);
+        let powered = self.lever_signal(pos) == Some(true);
         if powered == (property(state, "lit") == Some("true")) {
             return;
         }
@@ -78,19 +88,33 @@ impl World {
                 UPDATE_CLIENTS,
                 UPDATE_LIMIT,
             );
-        } else if self.block_ticks.schedule(LAMP, pos, self.game_time, 4) {
-            self.mark_changed(pos.chunk());
+        } else {
+            self.schedule_lamp_tick(pos, 4);
         }
     }
 
     pub(crate) fn tick_lamp(&mut self, pos: BlockPos, state: u32) {
-        if property(state, "lit") == Some("true") && !self.lever_signal(pos) {
-            self.set_block(
-                pos,
-                with(state, &[("lit", "false")]),
-                UPDATE_CLIENTS,
-                UPDATE_LIMIT,
-            );
+        if property(state, "lit") != Some("true") {
+            return;
+        }
+        match self.lever_signal(pos) {
+            Some(true) => {}
+            Some(false) => {
+                self.set_block(
+                    pos,
+                    with(state, &[("lit", "false")]),
+                    UPDATE_CLIENTS,
+                    UPDATE_LIMIT,
+                );
+            }
+            // shortcut: retry each tick, switch to load-driven retries if waiting lamps become a hot path.
+            None => self.schedule_lamp_tick(pos, 1),
+        }
+    }
+
+    fn schedule_lamp_tick(&mut self, pos: BlockPos, delay: i32) {
+        if self.block_ticks.schedule(LAMP, pos, self.game_time, delay) {
+            self.mark_changed(pos.chunk());
         }
     }
 }

@@ -129,9 +129,14 @@ fn jigsaw_chunks_match_vanilla() {
         }
         if reference::reduced_sample() {
             // This edge of the seed-0 plains village reads beyond its carved neighbors during placement.
+            let edge = (12, 60);
             targets.retain(|&(x, z)| {
-                (x, z) == (12, 60) || (x - start.chunk.0).abs().max((z - start.chunk.1).abs()) <= 1
+                (x, z) == edge || (x - start.chunk.0).abs().max((z - start.chunk.1).abs()) <= 1
             });
+            assert!(
+                targets.contains(&edge),
+                "missing plains village regression chunk {edge:?} in the reduced sample"
+            );
         }
         eprintln!(
             "{} at {:?}: {} pieces, {} chunks",

@@ -402,7 +402,9 @@ as shown by the parity report.
         compared with vanilla (`mining_parity`).
   - [x] Diamond pickaxes harvest obsidian. Mining speed, harvest eligibility and wear are compared with
         vanilla (`mining_parity`), and the Survival test checks that wear persists on reconnect.
-  - [ ] Mining with the remaining tools, enchantments and player effects.
+  - [x] Gold and netherite pickaxes: compare mining speed, harvest eligibility, progress and wear with
+        vanilla across representative blocks (`mining_parity`).
+  - [ ] Mining with the remaining tool types, enchantments and player effects.
   - [x] Shape updates: the neighbors of a changed block take their new shapes in vanilla's order, and those
         that can no longer stand break, with the rules ported for world generation.
   - [x] Neighbor updates (`neighborChanged`) in vanilla's order, which liquids react to.

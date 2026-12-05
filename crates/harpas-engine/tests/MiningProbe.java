@@ -69,7 +69,7 @@ public final class MiningProbe {
                 report.add("components", ids);
                 var cases = new JsonArray();
                 for (var item : List.of(Items.WOODEN_PICKAXE, Items.STONE_PICKAXE, Items.IRON_PICKAXE,
-                        Items.DIAMOND_PICKAXE)) {
+                        Items.DIAMOND_PICKAXE, Items.GOLDEN_PICKAXE, Items.NETHERITE_PICKAXE)) {
                     for (var name : List.of("stone", "cobblestone", "coal_ore", "iron_ore", "deepslate_iron_ore",
                             "gold_ore", "redstone_ore", "diamond_ore", "deepslate_diamond_ore", "obsidian",
                             "crying_obsidian", "ancient_debris",

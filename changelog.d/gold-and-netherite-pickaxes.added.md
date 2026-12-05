@@ -1,0 +1,1 @@
+- Golden and netherite pickaxes use vanilla mining speeds, harvest tiers and durability (`harpas-engine`).

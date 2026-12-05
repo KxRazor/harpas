@@ -1,12 +1,16 @@
 //! Redstone signal sources, dust and the scheduled ticks of torches and lamps.
 
+use std::collections::VecDeque;
+
 use harpas_core::block::block_states;
 use harpas_core::block_behavior::{Face, block_behavior};
 use harpas_worldgen::java_hash::sort_small_block_positions;
 use harpas_worldgen::shape_update::{Direction, supports_torch};
 
 use crate::block::{BlockPos, MAX_Y, MIN_Y};
-use crate::neighbor::{UPDATE_ALL, UPDATE_CLIENTS, UPDATE_KNOWN_SHAPE, UPDATE_LIMIT, step};
+use crate::neighbor::{
+    LevelEvent, UPDATE_ALL, UPDATE_CLIENTS, UPDATE_KNOWN_SHAPE, UPDATE_LIMIT, step,
+};
 use crate::place::{property, with};
 use crate::world::{ChunkPos, ChunkState, World};
 
@@ -25,6 +29,35 @@ const HORIZONTAL: [(Direction, Face); 4] = [
 const POWER: [&str; 16] = [
     "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15",
 ];
+
+const TORCH_BURNOUT_WINDOW: i64 = 60;
+const TORCH_BURNOUT_TOGGLES: usize = 8;
+const TORCH_BURNOUT_RETRY: i32 = 160;
+const REDSTONE_TORCH_BURNOUT: i32 = 1502;
+
+/// Vanilla keeps recent turn-offs per level, not in the chunk save.
+#[derive(Default)]
+pub(crate) struct TorchHistory(VecDeque<(BlockPos, i64)>);
+
+impl TorchHistory {
+    fn expire(&mut self, time: i64) {
+        while self
+            .0
+            .front()
+            .is_some_and(|&(_, tick)| time - tick > TORCH_BURNOUT_WINDOW)
+        {
+            self.0.pop_front();
+        }
+    }
+
+    fn burned_out(&self, pos: BlockPos) -> bool {
+        self.0
+            .iter()
+            .filter(|&&(at, _)| at == pos)
+            .nth(TORCH_BURNOUT_TOGGLES - 1)
+            .is_some()
+    }
+}
 
 pub(crate) fn tick_id(id: &str) -> Option<&'static str> {
     match id {
@@ -465,9 +498,32 @@ impl World {
             self.schedule_redstone_tick(kind, pos, 1);
             return;
         };
-        // shortcut: torches never burn out, add the per-position toggle history for rapid clocks.
-        let lit = if powered { "false" } else { "true" };
-        self.set_block(pos, with(state, &[("lit", lit)]), UPDATE_ALL, UPDATE_LIMIT);
+        let lit = property(state, "lit") == Some("true");
+        self.torch_history.expire(self.game_time);
+        if lit && powered {
+            self.set_block(
+                pos,
+                with(state, &[("lit", "false")]),
+                UPDATE_ALL,
+                UPDATE_LIMIT,
+            );
+            self.torch_history.0.push_back((pos, self.game_time));
+            if self.torch_history.burned_out(pos) {
+                self.level_events.push(LevelEvent {
+                    event: REDSTONE_TORCH_BURNOUT,
+                    pos,
+                    data: 0,
+                });
+                self.schedule_redstone_tick(kind, pos, TORCH_BURNOUT_RETRY);
+            }
+        } else if !lit && !powered && !self.torch_history.burned_out(pos) {
+            self.set_block(
+                pos,
+                with(state, &[("lit", "true")]),
+                UPDATE_ALL,
+                UPDATE_LIMIT,
+            );
+        }
     }
 
     fn schedule_redstone_tick(&mut self, kind: &'static str, pos: BlockPos, delay: i32) {

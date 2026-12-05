@@ -514,6 +514,7 @@ pub struct World {
     /// Scheduled fluid and supported block ticks for the loaded chunks.
     pub(crate) fluid_ticks: LevelTicks<FluidType>,
     pub(crate) block_ticks: LevelTicks<&'static str>,
+    pub(crate) torch_history: crate::redstone::TorchHistory,
     /// Loaded furnaces that can cook, are burning or have progress left to cool.
     pub(crate) active_furnaces: BTreeSet<BlockPos>,
     /// The level's random source, which lava's spread delay draws from.
@@ -733,6 +734,7 @@ impl World {
             game_time,
             fluid_ticks: LevelTicks::default(),
             block_ticks: LevelTicks::default(),
+            torch_history: crate::redstone::TorchHistory::default(),
             active_furnaces: BTreeSet::new(),
             random: LegacyRandom::new(0),
             entity_uuids,
@@ -2266,6 +2268,7 @@ mod tests {
             game_time: 0,
             fluid_ticks: LevelTicks::default(),
             block_ticks: LevelTicks::default(),
+            torch_history: crate::redstone::TorchHistory::default(),
             active_furnaces: BTreeSet::new(),
             random: LegacyRandom::new(0),
             entity_uuids: XoroshiroRandom::new(0),

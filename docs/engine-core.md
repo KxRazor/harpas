@@ -70,6 +70,9 @@ the game time advances, then scheduled block ticks run before fluid ticks in chu
 up to 65,536 of each. A lever can power a redstone lamp beside it or beside the conducting block it is
 attached to. Floor and wall redstone torches invert the signal from their support after two game ticks.
 A lit torch weakly powers adjacent blocks except its support and strongly powers the block above it.
+Eight turn-offs at the same position within 60 game ticks burn out the torch, emit the burnout event,
+and schedule a recovery check after 160 game ticks. The level keeps recent turn-offs in memory; the
+scheduled check follows the same chunk persistence as other block ticks.
 Redstone dust carries lever or torch power along level surfaces and across one-block steps in loaded
 chunks, losing one level per wire after the first. A stone step passes power in both directions if there
 is no conducting block above the lower wire; a glass step only passes power uphill. A powered wire can

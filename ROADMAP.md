@@ -404,6 +404,8 @@ as shown by the parity report.
         vanilla (`mining_parity`), and the Survival test checks that wear persists on reconnect.
   - [x] Gold and netherite pickaxes: compare mining speed, harvest eligibility, progress and wear with
         vanilla across representative blocks (`mining_parity`).
+  - [x] All six shovel materials: compare mining speed, harvest eligibility, progress and wear with
+        vanilla on shovel blocks and unrelated blocks (`mining_parity`).
   - [ ] Mining with the remaining tool types, enchantments and player effects.
   - [x] Shape updates: the neighbors of a changed block take their new shapes in vanilla's order, and those
         that can no longer stand break, with the rules ported for world generation.

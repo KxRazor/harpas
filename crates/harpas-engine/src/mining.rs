@@ -1,4 +1,4 @@
-//! Mining speed and harvest rules for vanilla pickaxes.
+//! Mining speed and harvest rules for vanilla pickaxes and shovels.
 
 use std::io;
 
@@ -13,6 +13,7 @@ use crate::world::World;
 #[derive(Debug)]
 pub struct MiningRules {
     pickaxe_blocks: Vec<bool>,
+    shovel_blocks: Vec<bool>,
     incorrect_wooden: Vec<bool>,
     incorrect_stone: Vec<bool>,
     incorrect_iron: Vec<bool>,
@@ -48,10 +49,11 @@ impl Mining {
 }
 
 impl MiningRules {
-    /// Resolves the pickaxe and tool-tier tags, including their nested block tags.
+    /// Resolves the mineable and tool-tier tags, including their nested block tags.
     pub fn new(data: &WorldgenData) -> Result<Self, WorldgenDataError> {
         Ok(Self {
             pickaxe_blocks: data.block_tag_states("minecraft:mineable/pickaxe")?,
+            shovel_blocks: data.block_tag_states("minecraft:mineable/shovel")?,
             incorrect_wooden: data.block_tag_states("minecraft:incorrect_for_wooden_tool")?,
             incorrect_stone: data.block_tag_states("minecraft:incorrect_for_stone_tool")?,
             incorrect_iron: data.block_tag_states("minecraft:incorrect_for_iron_tool")?,
@@ -67,20 +69,32 @@ impl MiningRules {
         if tool.is_empty() {
             return mining;
         }
-        let (speed, durability, incorrect) = match tool.name() {
-            Some("minecraft:wooden_pickaxe") => (2.0, 59, &self.incorrect_wooden),
-            Some("minecraft:stone_pickaxe") => (4.0, 131, &self.incorrect_stone),
-            Some("minecraft:iron_pickaxe") => (6.0, 250, &self.incorrect_iron),
-            Some("minecraft:diamond_pickaxe") => (8.0, 1561, &self.incorrect_diamond),
-            Some("minecraft:golden_pickaxe") => (12.0, 32, &self.incorrect_gold),
-            Some("minecraft:netherite_pickaxe") => (9.0, 2031, &self.incorrect_netherite),
+        let Some((material, kind)) = tool
+            .name()
+            .and_then(|name| name.strip_prefix("minecraft:"))
+            .and_then(|name| name.rsplit_once('_'))
+        else {
+            return mining;
+        };
+        let blocks = match kind {
+            "pickaxe" => &self.pickaxe_blocks,
+            "shovel" => &self.shovel_blocks,
+            _ => return mining,
+        };
+        let (speed, durability, incorrect) = match material {
+            "wooden" => (2.0, 59, &self.incorrect_wooden),
+            "stone" => (4.0, 131, &self.incorrect_stone),
+            "iron" => (6.0, 250, &self.incorrect_iron),
+            "diamond" => (8.0, 1561, &self.incorrect_diamond),
+            "golden" => (12.0, 32, &self.incorrect_gold),
+            "netherite" => (9.0, 2031, &self.incorrect_netherite),
             _ => return mining,
         };
         if block_states().hardness(state) > 0.0 {
             mining.durability = Some(durability);
         }
         let state = state as usize;
-        if self.pickaxe_blocks.get(state) == Some(&true) {
+        if blocks.get(state) == Some(&true) {
             mining.speed = speed;
             mining.can_harvest |= !incorrect[state];
         }

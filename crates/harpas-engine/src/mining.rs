@@ -1,4 +1,4 @@
-//! Mining speed and harvest rules for wooden, stone, iron and diamond pickaxes.
+//! Mining speed and harvest rules for vanilla pickaxes.
 
 use std::io;
 
@@ -17,6 +17,8 @@ pub struct MiningRules {
     incorrect_stone: Vec<bool>,
     incorrect_iron: Vec<bool>,
     incorrect_diamond: Vec<bool>,
+    incorrect_gold: Vec<bool>,
+    incorrect_netherite: Vec<bool>,
 }
 
 /// How the selected item breaks a block before player modifiers are applied.
@@ -54,6 +56,8 @@ impl MiningRules {
             incorrect_stone: data.block_tag_states("minecraft:incorrect_for_stone_tool")?,
             incorrect_iron: data.block_tag_states("minecraft:incorrect_for_iron_tool")?,
             incorrect_diamond: data.block_tag_states("minecraft:incorrect_for_diamond_tool")?,
+            incorrect_gold: data.block_tag_states("minecraft:incorrect_for_gold_tool")?,
+            incorrect_netherite: data.block_tag_states("minecraft:incorrect_for_netherite_tool")?,
         })
     }
 
@@ -68,6 +72,8 @@ impl MiningRules {
             Some("minecraft:stone_pickaxe") => (4.0, 131, &self.incorrect_stone),
             Some("minecraft:iron_pickaxe") => (6.0, 250, &self.incorrect_iron),
             Some("minecraft:diamond_pickaxe") => (8.0, 1561, &self.incorrect_diamond),
+            Some("minecraft:golden_pickaxe") => (12.0, 32, &self.incorrect_gold),
+            Some("minecraft:netherite_pickaxe") => (9.0, 2031, &self.incorrect_netherite),
             _ => return mining,
         };
         if block_states().hardness(state) > 0.0 {

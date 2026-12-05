@@ -4144,6 +4144,11 @@ mod tests {
             ),
             ("incorrect_for_iron_tool", &["#needs_diamond_tool"][..]),
             ("incorrect_for_diamond_tool", &[][..]),
+            (
+                "incorrect_for_gold_tool",
+                &["#incorrect_for_wooden_tool"][..],
+            ),
+            ("incorrect_for_netherite_tool", &[][..]),
         ] {
             rules.block_tags.insert(
                 format!("minecraft:{tag}"),

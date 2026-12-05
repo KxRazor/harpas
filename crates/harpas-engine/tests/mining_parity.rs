@@ -1,4 +1,4 @@
-//! Plain wooden, stone, iron and diamond pickaxes against Vanilla 26.1's block progress and tool wear.
+//! Plain pickaxes against vanilla 26.1's block progress and tool wear.
 
 #[allow(dead_code)]
 #[path = "../../harpas-worldgen/tests/reference/mod.rs"]
@@ -99,7 +99,7 @@ fn compare(pack: &Path, expected: &Value) {
 
 #[test]
 #[ignore = "needs Mojang's server: docs/parity.md#locally"]
-fn wooden_stone_iron_and_diamond_pickaxes_match_vanilla() {
+fn pickaxe_materials_match_vanilla() {
     let reference = reference::Reference::required();
     reference.compile(&[("MiningProbe.java", include_str!("MiningProbe.java"))]);
     let report = reference.temp.0.join("mining.json");

@@ -1,0 +1,1 @@
+- Shovels use vanilla mining speed, harvest eligibility and durability for all six materials (`harpas-engine`).

@@ -1,4 +1,4 @@
-// Observe Vanilla's pickaxe speeds, drop eligibility, and wear with a grounded Survival player.
+// Observe vanilla tool speeds, drop eligibility, and wear with a grounded Survival player.
 import java.nio.file.*;
 import java.util.*;
 import com.google.gson.*;
@@ -69,11 +69,13 @@ public final class MiningProbe {
                 report.add("components", ids);
                 var cases = new JsonArray();
                 for (var item : List.of(Items.WOODEN_PICKAXE, Items.STONE_PICKAXE, Items.IRON_PICKAXE,
-                        Items.DIAMOND_PICKAXE, Items.GOLDEN_PICKAXE, Items.NETHERITE_PICKAXE)) {
+                        Items.DIAMOND_PICKAXE, Items.GOLDEN_PICKAXE, Items.NETHERITE_PICKAXE,
+                        Items.WOODEN_SHOVEL, Items.STONE_SHOVEL, Items.IRON_SHOVEL,
+                        Items.DIAMOND_SHOVEL, Items.GOLDEN_SHOVEL, Items.NETHERITE_SHOVEL)) {
                     for (var name : List.of("stone", "cobblestone", "coal_ore", "iron_ore", "deepslate_iron_ore",
                             "gold_ore", "redstone_ore", "diamond_ore", "deepslate_diamond_ore", "obsidian",
                             "crying_obsidian", "ancient_debris",
-                            "dirt", "short_grass")) {
+                            "dirt", "short_grass", "sand", "gravel", "clay", "soul_sand")) {
                         var block = BuiltInRegistries.BLOCK.getValue(net.minecraft.resources.Identifier.withDefaultNamespace(name));
                         var state = block.defaultBlockState();
                         var tool = new ItemStack(item);

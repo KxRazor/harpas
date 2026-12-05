@@ -81,8 +81,7 @@ switch isolated dust between a cross and a dot. When a chunk arrives, its edges 
 neighbors are checked for signal changes missed while it was absent. The lamp lights immediately and
 schedules a four-tick delay when power is removed.
 If the signal still depends on an unloaded chunk, the lamp waits and checks again before turning off.
-The chunk stores pending lamp and torch ticks and preserves ticks for unsupported blocks. Torch burnout is
-still pending.
+The chunk stores pending lamp and torch ticks and preserves ticks for unsupported blocks.
 Normal furnace block entities tick after entities.
 
 Connection threads queue entry, departure, movement and verified chat for the connection phase, and translate the resulting

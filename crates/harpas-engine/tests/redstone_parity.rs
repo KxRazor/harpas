@@ -718,3 +718,53 @@ fn redstone_torch_burns_out_and_recovers() {
     }
     server.stop();
 }
+
+#[test]
+#[ignore = "needs Mojang's server: docs/parity.md#locally"]
+fn redstone_torch_burnout_window_includes_tick_sixty() {
+    let reference = Reference::required();
+    let dir = reference.temp.0.join("vanilla");
+    let mut server = start_flat(&reference, &dir);
+    server.command("forceload add 7 7 17 11");
+    let circuits = [
+        (BlockPos { x: 7, y: 64, z: 7 }, 62, "false"),
+        (BlockPos { x: 7, y: 64, z: 11 }, 63, "true"),
+    ];
+    for (support, _, _) in circuits {
+        let z = support.z;
+        server.command(&format!("setblock 7 64 {z} glass"));
+        server.command(&format!(
+            "setblock 7 64 {} lever[face=wall,facing=north,powered=true]",
+            z - 1
+        ));
+        server.command(&format!("setblock 7 65 {z} redstone_torch"));
+    }
+    let mut world = copy_circuit(&mut server, &reference, &dir);
+    for elapsed in 1..=65 {
+        for (support, last, _) in circuits {
+            // The first turn-off is at tick 2. Keep seven common turn-offs, then put
+            // the eighth exactly 60 or 61 ticks after the first.
+            let offs = [2, 10, 18, 26, 34, 42, 50, last];
+            if offs.contains(&(elapsed + 1)) {
+                set(&mut server, &mut world, support, "minecraft:stone", &[]);
+            } else if offs.contains(&(elapsed - 1)) {
+                set(&mut server, &mut world, support, "minecraft:glass", &[]);
+            }
+        }
+        step(&mut server, elapsed);
+        world.tick_scheduled();
+        for (support, last, lit) in circuits {
+            if elapsed == last + 2 {
+                let torch = BlockPos { y: 65, ..support };
+                compare_block(
+                    &mut server,
+                    &world,
+                    torch,
+                    "minecraft:redstone_torch",
+                    &[("lit", lit)],
+                );
+            }
+        }
+    }
+    server.stop();
+}

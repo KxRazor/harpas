@@ -438,7 +438,8 @@ as shown by the parity report.
   - [x] Floor and wall redstone torches invert the signal from their support after two game ticks. Dust,
         power through the block above, loss of support and lamp timing are compared with vanilla
         (`redstone_torches_invert_with_a_two_tick_delay`), with both pending torch ticks reloaded in Harpas.
-  - [ ] Redstone torch burnout under rapid switching.
+  - [x] A redstone torch burns out after eight turn-offs within 60 game ticks and retries after 160.
+        The rapid-switching and recovery sequence is compared with vanilla (`redstone_torch_burns_out_and_recovers`).
 - [ ] Items and data components, inventories and containers, crafting and smelting, loot tables.
   - [x] The item registry, item stacks, and the player's inventory menu in Creative, with its changes sent to
         the client.

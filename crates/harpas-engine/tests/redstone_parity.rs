@@ -666,3 +666,55 @@ fn wire_powers_a_lamp_up_and_down_a_step() {
     }
     server.stop();
 }
+
+#[test]
+#[ignore = "needs Mojang's server: docs/parity.md#locally"]
+fn redstone_torch_burns_out_and_recovers() {
+    let reference = Reference::required();
+    let dir = reference.temp.0.join("vanilla");
+    let mut server = start_flat(&reference, &dir);
+    server.command("forceload add 7 7 17 7");
+    server.command("setblock 7 64 7 glass");
+    server.command("setblock 7 64 6 lever[face=wall,facing=north,powered=true]");
+    server.command("setblock 7 65 7 redstone_torch");
+    let mut world = copy_circuit(&mut server, &reference, &dir);
+    let support = BlockPos { x: 7, y: 64, z: 7 };
+    let torch = BlockPos { y: 65, ..support };
+    let check = |server: &mut Server, world: &World, lit| {
+        compare_block(
+            server,
+            world,
+            torch,
+            "minecraft:redstone_torch",
+            &[("lit", lit)],
+        );
+    };
+    let mut elapsed = 0;
+    for cycle in 1..=8 {
+        for (material, lit) in [
+            ("minecraft:stone", "false"),
+            ("minecraft:glass", if cycle < 8 { "true" } else { "false" }),
+        ] {
+            set(&mut server, &mut world, support, material, &[]);
+            for _ in 0..2 {
+                elapsed += 1;
+                step(&mut server, elapsed);
+                world.tick_scheduled();
+            }
+            check(&mut server, &world, lit);
+        }
+    }
+    // The eighth turn-off was at tick 30, so the retry is due at tick 190.
+    for elapsed in 33..=190 {
+        step(&mut server, elapsed);
+        world.tick_scheduled();
+        if elapsed >= 189 {
+            check(
+                &mut server,
+                &world,
+                if elapsed == 190 { "true" } else { "false" },
+            );
+        }
+    }
+    server.stop();
+}

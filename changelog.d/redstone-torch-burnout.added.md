@@ -1,0 +1,1 @@
+- Redstone torches burn out after eight rapid turn-offs and schedule a recovery check, like vanilla (`harpas-engine`).

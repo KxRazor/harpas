@@ -5539,6 +5539,46 @@ mod tests {
     }
 
     #[test]
+    fn weighted_pressure_plates_count_item_entities_on_activation() {
+        use crate::neighbor::{UPDATE_ALL, UPDATE_LIMIT};
+
+        let plate = BlockPos { x: 8, y: -51, z: 8 };
+        let floor = BlockPos { y: -52, ..plate };
+        let folder = Folder::new();
+        save(&folder, &[(plate.chunk(), DATA_VERSION)]);
+        let mut world = World::open(&folder.0, BIOMES).unwrap();
+        load_chunks(&mut world, &[plate.chunk()]);
+        let states = block_states();
+        let stone = states.default_state("minecraft:stone").unwrap();
+        let air = states.default_state("minecraft:air").unwrap();
+
+        for id in 1..=11 {
+            world.add_item(
+                id,
+                [8.5, -51.0, 8.5],
+                [0.0; 3],
+                ItemEntity::new(item_stack(64)),
+            );
+        }
+        for (name, power) in [
+            ("minecraft:light_weighted_pressure_plate", "11"),
+            ("minecraft:heavy_weighted_pressure_plate", "2"),
+        ] {
+            world.set_block_state(floor, stone);
+            world
+                .set_block_state(plate, states.default_state(name).unwrap())
+                .unwrap();
+            world.tick_entities(&[]);
+            assert_eq!(
+                world.block_state(plate),
+                Some(states.state(name, [("power", power)]).unwrap().0)
+            );
+            world.set_block(floor, air, UPDATE_ALL, UPDATE_LIMIT);
+            assert_eq!(world.block_state(plate), Some(air));
+        }
+    }
+
+    #[test]
     fn lamp_waits_for_the_lever_chunk_before_turning_off() {
         let lamp = BlockPos {
             x: 14,

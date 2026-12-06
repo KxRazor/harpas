@@ -183,6 +183,9 @@ This table is the base of the parity report published with every release ([relea
   active through the first occupancy check. Harpas reloads each saved check and compares the release
   of the plate, dust and lamps with vanilla tick by tick. Engine tests cover stone placement, player
   activation and spectators, item activation on warped plates, and loss of support.
+  The weighted plate comparison checks that a stack is one entity for both variants. It compares the
+  direct and conducted signal as it increases at the scheduled recheck and returns to zero when
+  the entities leave. Harpas reopens the chunk during the wait for the recheck.
 - **Shipwreck map chests.** `chest_parity` compares the live menu, saved items, drops, buried treasure
   coordinates and all 16,384 pixels of the initial preview with vanilla 26.1. It checks the named empty map
   when no destination is found and the image and red X sent while holding the map before and after restart.

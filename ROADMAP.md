@@ -461,6 +461,9 @@ as shown by the parity report.
         are compared with vanilla (`pressure_plate_parity`).
   - [x] Wooden pressure plates also detect dropped items. Item activation, the 20-tick recheck and
         release after reloading a pending tick are compared with vanilla (`pressure_plate_parity`).
+  - [x] Light and heavy weighted pressure plates count entities and recheck every 10 game ticks.
+        Direct and conducted signal strength, stacked items and pending rechecks across a chunk reload
+        are compared with vanilla (`pressure_plate_parity`).
 - [ ] Items and data components, inventories and containers, crafting and smelting, loot tables.
   - [x] The item registry, item stacks, and the player's inventory menu in Creative, with its changes sent to
         the client.

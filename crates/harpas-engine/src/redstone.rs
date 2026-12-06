@@ -22,6 +22,7 @@ pub(crate) const WALL_TORCH: &str = "minecraft:redstone_wall_torch";
 pub(crate) const REPEATER: &str = "minecraft:repeater";
 const COMPARATOR: &str = "minecraft:comparator";
 const REPEATER_DELAYS: [&str; 4] = ["1", "2", "3", "4"];
+const NORMAL: i32 = 0;
 const HIGH: i32 = -1;
 const VERY_HIGH: i32 = -2;
 const EXTREMELY_HIGH: i32 = -3;
@@ -108,7 +109,7 @@ fn torch_outputs(state: u32, to: Direction) -> bool {
 }
 
 // Diodes store the input direction as their facing.
-fn diode_input_direction(state: u32) -> Direction {
+pub(crate) fn diode_input_direction(state: u32) -> Direction {
     property(state, "facing")
         .and_then(Direction::from_name)
         .expect("a redstone diode has a facing")
@@ -503,7 +504,7 @@ impl World {
                 UPDATE_LIMIT,
             );
         } else {
-            self.schedule_redstone_tick(LAMP, pos, 4);
+            self.schedule_redstone(LAMP, pos, 4, NORMAL);
         }
     }
 
@@ -522,7 +523,7 @@ impl World {
                 );
             }
             // shortcut: retry each tick, switch to load-driven retries if waiting lamps become a hot path.
-            None => self.schedule_redstone_tick(LAMP, pos, 1),
+            None => self.schedule_redstone(LAMP, pos, 1, NORMAL),
         }
     }
 
@@ -530,13 +531,13 @@ impl World {
         if self.signal_from(pos, [torch_support(state)], true)
             == Some(property(state, "lit") == Some("true"))
         {
-            self.schedule_redstone_tick(kind, pos, 2);
+            self.schedule_redstone(kind, pos, 2, NORMAL);
         }
     }
 
     pub(crate) fn tick_torch(&mut self, pos: BlockPos, state: u32, kind: &'static str) {
         let Some(powered) = self.signal_from(pos, [torch_support(state)], true) else {
-            self.schedule_redstone_tick(kind, pos, 1);
+            self.schedule_redstone(kind, pos, 1, NORMAL);
             return;
         };
         let lit = property(state, "lit") == Some("true");
@@ -555,7 +556,7 @@ impl World {
                     pos,
                     data: 0,
                 });
-                self.schedule_redstone_tick(kind, pos, TORCH_BURNOUT_RETRY);
+                self.schedule_redstone(kind, pos, TORCH_BURNOUT_RETRY, NORMAL);
             }
         } else if !lit && !powered && !self.torch_history.burned_out(pos) {
             self.set_block(
@@ -567,8 +568,11 @@ impl World {
         }
     }
 
-    fn schedule_redstone_tick(&mut self, kind: &'static str, pos: BlockPos, delay: i32) {
-        if self.block_ticks.schedule(kind, pos, self.game_time, delay) {
+    fn schedule_redstone(&mut self, kind: &'static str, pos: BlockPos, delay: i32, priority: i32) {
+        if self
+            .block_ticks
+            .schedule_with_priority(kind, pos, self.game_time, delay, priority)
+        {
             self.mark_changed(pos.chunk());
         }
     }
@@ -627,7 +631,7 @@ impl World {
 
     pub(crate) fn repeater_placed_by_player(&mut self, pos: BlockPos, state: u32) {
         if self.repeater_input(pos, state) == Some(true) {
-            self.schedule_redstone_tick(REPEATER, pos, 1);
+            self.schedule_redstone(REPEATER, pos, 1, NORMAL);
         }
     }
 
@@ -662,7 +666,8 @@ impl World {
         } else {
             HIGH
         };
-        self.schedule_repeater(pos, state, priority);
+        let delay = (repeater_delay(state) * 2) as i32;
+        self.schedule_redstone(REPEATER, pos, delay, priority);
     }
 
     pub(crate) fn tick_repeater(&mut self, pos: BlockPos, state: u32) {
@@ -670,7 +675,7 @@ impl World {
             return;
         }
         let Some(input) = self.repeater_input(pos, state) else {
-            self.schedule_redstone_tick(REPEATER, pos, 1);
+            self.schedule_redstone(REPEATER, pos, 1, NORMAL);
             return;
         };
         let powered = property(state, "powered") == Some("true");
@@ -683,23 +688,8 @@ impl World {
         );
         if self.set_block(pos, new, UPDATE_CLIENTS, UPDATE_LIMIT) && !powered && !input {
             // Once a turn-on is scheduled, it emits a pulse even if the input fell before that tick.
-            self.schedule_repeater(pos, state, VERY_HIGH);
+            let delay = (repeater_delay(state) * 2) as i32;
+            self.schedule_redstone(REPEATER, pos, delay, VERY_HIGH);
         }
-    }
-
-    fn schedule_repeater(&mut self, pos: BlockPos, state: u32, priority: i32) {
-        let delay = (repeater_delay(state) * 2) as i32;
-        if self
-            .block_ticks
-            .schedule_with_priority(REPEATER, pos, self.game_time, delay, priority)
-        {
-            self.mark_changed(pos.chunk());
-        }
-    }
-
-    pub(crate) fn update_repeater_output(&mut self, pos: BlockPos, state: u32) {
-        let input = diode_input_direction(state);
-        let output = step(pos, input.opposite());
-        self.notify_diode_output(output, input);
     }
 }

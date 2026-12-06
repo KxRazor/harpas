@@ -26,7 +26,8 @@ use crate::block::{self, BlockPos};
 use crate::chest::CHEST;
 use crate::furnace::{FURNACE, Furnace};
 use crate::redstone::{
-    LAMP, LEVER, REPEATER, TORCH, WALL_TORCH, WIRE, powered_lever, supports_wire, torch_support,
+    LAMP, LEVER, REPEATER, TORCH, WALL_TORCH, WIRE, diode_input_direction, powered_lever,
+    supports_wire, torch_support,
 };
 use crate::world::{ChunkState, World};
 
@@ -402,7 +403,9 @@ impl World {
     }
 
     /// `DiodeBlock.updateNeighborsInFront`: the output block, then its neighbors except the diode.
-    pub(crate) fn notify_diode_output(&mut self, output: BlockPos, input: Direction) {
+    fn update_repeater_output(&mut self, pos: BlockPos, state: u32) {
+        let input = diode_input_direction(state);
+        let output = step(pos, input.opposite());
         self.add_and_run(output, Entry::Neighbor(output));
         self.enqueue_neighbors(output, None, Some(input));
     }

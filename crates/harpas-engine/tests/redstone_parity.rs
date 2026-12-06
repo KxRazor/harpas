@@ -397,23 +397,17 @@ fn repeaters_delay_signals_across_a_chunk_border_and_survive_reload() {
                 &[],
             );
         }
-        set(
-            &mut server,
-            &mut world,
-            at(14, z),
+        let wire: (&str, &[(&str, &str)]) = (
             "minecraft:redstone_wire",
             &[("east", "side"), ("west", "side")],
         );
-        if delay == "4" {
-            set(
-                &mut server,
-                &mut world,
-                at(16, z),
-                "minecraft:redstone_wire",
-                &[("east", "side"), ("west", "side")],
-            );
+        let output: (&str, &[(&str, &str)]) = if delay == "4" {
+            wire
         } else {
-            set(&mut server, &mut world, at(16, z), "minecraft:stone", &[]);
+            ("minecraft:stone", &[])
+        };
+        for (x, (name, properties)) in [(14, wire), (16, output)] {
+            set(&mut server, &mut world, at(x, z), name, properties);
         }
     }
 

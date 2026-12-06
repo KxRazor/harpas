@@ -1,0 +1,1 @@
+- Stone pressure plates detect players and supported mobs, power redstone, and keep their pending checks across chunk reloads.

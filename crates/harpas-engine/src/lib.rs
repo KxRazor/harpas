@@ -642,7 +642,7 @@ impl TickWork for Game {
             return;
         }
         // Scheduled block and fluid ticks run before the chunk spawning phase.
-        world.tick_scheduled();
+        world.tick_scheduled_with_players(&self.players);
         world.tick_natural_spawning(&self.players);
         let events = world.take_level_events();
         send_level_events(&self.players, &events);

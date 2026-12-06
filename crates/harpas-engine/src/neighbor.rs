@@ -29,8 +29,9 @@ use crate::chest::CHEST;
 use crate::container_storage::new_tag;
 use crate::furnace::{FURNACE, Furnace};
 use crate::redstone::{
-    COMPARATOR, LAMP, REPEATER, STONE_BUTTON, TORCH, WALL_TORCH, WIRE, diode_input_direction,
-    is_diode, powered_face_switch, supports_wire, torch_support,
+    COMPARATOR, LAMP, REPEATER, STONE_BUTTON, STONE_PRESSURE_PLATE, TORCH, WALL_TORCH, WIRE,
+    diode_input_direction, is_diode, powered_switch, supports_pressure_plate, supports_wire,
+    torch_support,
 };
 use crate::world::{ChunkState, World};
 
@@ -270,8 +271,8 @@ impl World {
         if block::changes_light(old, state) {
             self.relight_around(pos);
         }
-        if flags & UPDATE_NEIGHBORS != 0 && old_name != Some(new_name) && powered_face_switch(old) {
-            self.update_face_switch_neighbors(pos, old);
+        if flags & UPDATE_NEIGHBORS != 0 && old_name != Some(new_name) && powered_switch(old) {
+            self.update_switch_neighbors(pos, old);
         }
         if flags & UPDATE_NEIGHBORS != 0 && old_name == Some(WIRE) && new_name != WIRE {
             self.update_wire_neighbors(pos);
@@ -564,7 +565,16 @@ impl World {
         let name = block_states().name(state);
         if !matches!(
             name,
-            Some(CHEST | WIRE | TORCH | WALL_TORCH | REPEATER | COMPARATOR | STONE_BUTTON)
+            Some(
+                CHEST
+                    | WIRE
+                    | TORCH
+                    | WALL_TORCH
+                    | REPEATER
+                    | COMPARATOR
+                    | STONE_BUTTON
+                    | STONE_PRESSURE_PLATE
+            )
         ) && !self.neighborhood_loaded(update.pos)
         {
             return;
@@ -581,6 +591,14 @@ impl World {
         } else if matches!(name, Some(TORCH | WALL_TORCH)) {
             if update.direction == torch_support(state)
                 && !supports_torch(update.neighbor_state, update.direction)
+            {
+                block::removed(state)
+            } else {
+                state
+            }
+        } else if name == Some(STONE_PRESSURE_PLATE) {
+            if update.direction == Direction::Down
+                && !supports_pressure_plate(update.neighbor_state)
             {
                 block::removed(state)
             } else {

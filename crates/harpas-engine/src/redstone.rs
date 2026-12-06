@@ -11,14 +11,17 @@ use harpas_worldgen::shape_update::{Direction, face_attachment_direction, suppor
 use crate::block::{BlockPos, MAX_Y, MIN_Y};
 use crate::chest::CHEST;
 use crate::container_storage::new_tag;
+use crate::entity::Aabb;
 use crate::neighbor::{
     LevelEvent, UPDATE_ALL, UPDATE_CLIENTS, UPDATE_KNOWN_SHAPE, UPDATE_LIMIT, step,
 };
 use crate::place::{property, with};
+use crate::player::PlayerState;
 use crate::world::{ChunkPos, ChunkState, World};
 
 pub(crate) const LEVER: &str = "minecraft:lever";
 pub(crate) const STONE_BUTTON: &str = "minecraft:stone_button";
+pub(crate) const STONE_PRESSURE_PLATE: &str = "minecraft:stone_pressure_plate";
 pub(crate) const LAMP: &str = "minecraft:redstone_lamp";
 pub(crate) const WIRE: &str = "minecraft:redstone_wire";
 pub(crate) const TORCH: &str = "minecraft:redstone_torch";
@@ -32,6 +35,7 @@ const HIGH: i32 = -1;
 const VERY_HIGH: i32 = -2;
 const EXTREMELY_HIGH: i32 = -3;
 const STONE_BUTTON_PULSE: i32 = 20;
+const PRESSURE_PLATE_RECHECK: i32 = 20;
 
 const HORIZONTAL: [(Direction, Face); 4] = [
     (Direction::North, Face::North),
@@ -80,13 +84,36 @@ pub(crate) fn tick_id(id: &str) -> Option<&'static str> {
         REPEATER | "repeater" => Some(REPEATER),
         COMPARATOR | "comparator" => Some(COMPARATOR),
         STONE_BUTTON | "stone_button" => Some(STONE_BUTTON),
+        STONE_PRESSURE_PLATE | "stone_pressure_plate" => Some(STONE_PRESSURE_PLATE),
         _ => None,
     }
 }
 
-pub(crate) fn powered_face_switch(state: u32) -> bool {
-    matches!(block_states().name(state), Some(LEVER | STONE_BUTTON))
-        && property(state, "powered") == Some("true")
+pub(crate) fn powered_switch(state: u32) -> bool {
+    matches!(
+        block_states().name(state),
+        Some(LEVER | STONE_BUTTON | STONE_PRESSURE_PLATE)
+    ) && property(state, "powered") == Some("true")
+}
+
+fn switch_support(state: u32) -> Option<Direction> {
+    if block_states().name(state) == Some(STONE_PRESSURE_PLATE) {
+        Some(Direction::Down)
+    } else {
+        face_attachment_direction(state).map(Direction::opposite)
+    }
+}
+
+pub(crate) fn supports_pressure_plate(state: u32) -> bool {
+    let behavior = block_behavior();
+    behavior.is_top_rigid(state) || behavior.is_face_center_sturdy(state, Face::Up)
+}
+
+fn plate_detects(pos: BlockPos, bounds: Aabb) -> bool {
+    let origin = [pos.x, pos.y, pos.z].map(f64::from);
+    let min = [0.125, 0.0, 0.125];
+    let max = [0.875, 0.25, 0.875];
+    (0..3).all(|i| bounds[0][i] < origin[i] + max[i] && bounds[1][i] > origin[i] + min[i])
 }
 
 pub(crate) fn supports_wire(state: u32) -> bool {
@@ -157,38 +184,88 @@ fn saved_comparator_output(tag: Option<&Compound>) -> usize {
 
 impl World {
     pub(crate) fn toggle_lever(&mut self, pos: BlockPos, state: u32) {
-        self.set_face_switch_power(pos, state, !powered_face_switch(state));
+        self.set_switch_power(pos, state, !powered_switch(state));
     }
 
     pub(crate) fn press_stone_button(&mut self, pos: BlockPos, state: u32) {
-        if !powered_face_switch(state) && self.set_face_switch_power(pos, state, true) {
+        if !powered_switch(state) && self.set_switch_power(pos, state, true) {
             self.schedule_redstone(STONE_BUTTON, pos, STONE_BUTTON_PULSE, NORMAL);
         }
     }
 
     pub(crate) fn tick_stone_button(&mut self, pos: BlockPos, state: u32) {
-        if powered_face_switch(state) {
-            self.set_face_switch_power(pos, state, false);
+        if powered_switch(state) {
+            self.set_switch_power(pos, state, false);
         }
     }
 
-    fn set_face_switch_power(&mut self, pos: BlockPos, state: u32, powered: bool) -> bool {
+    pub(crate) fn touch_pressure_plates(&mut self, bounds: Aabb) {
+        let [min, max] = bounds.map(|corner| corner.map(|p| p.floor() as i32));
+        for x in min[0]..=max[0] {
+            for z in min[2]..=max[2] {
+                for y in min[1]..=max[1] {
+                    let pos = BlockPos { x, y, z };
+                    if let Some(state) = self.block_state(pos)
+                        && block_states().name(state) == Some(STONE_PRESSURE_PLATE)
+                        && !powered_switch(state)
+                        && plate_detects(pos, bounds)
+                        && self.set_switch_power(pos, state, true)
+                    {
+                        self.schedule_redstone(
+                            STONE_PRESSURE_PLATE,
+                            pos,
+                            PRESSURE_PLATE_RECHECK,
+                            NORMAL,
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    pub(crate) fn tick_pressure_plate(
+        &mut self,
+        pos: BlockPos,
+        state: u32,
+        players: &[PlayerState],
+    ) {
+        if !powered_switch(state) {
+            return;
+        }
+        let occupied = players
+            .iter()
+            .filter_map(PlayerState::pressure_plate_bounds)
+            .chain(self.entities.animal_boxes())
+            .any(|bounds| plate_detects(pos, bounds));
+        if occupied {
+            self.schedule_redstone(STONE_PRESSURE_PLATE, pos, PRESSURE_PLATE_RECHECK, NORMAL);
+        } else {
+            self.set_switch_power(pos, state, false);
+        }
+    }
+
+    fn set_switch_power(&mut self, pos: BlockPos, state: u32, powered: bool) -> bool {
         let state = with(
             state,
             &[("powered", if powered { "true" } else { "false" })],
         );
-        let changed = self.set_block(pos, state, UPDATE_ALL, UPDATE_LIMIT);
+        let flags = if block_states().name(state) == Some(STONE_PRESSURE_PLATE) {
+            UPDATE_CLIENTS
+        } else {
+            UPDATE_ALL
+        };
+        let changed = self.set_block(pos, state, flags, UPDATE_LIMIT);
         if changed {
-            self.update_face_switch_neighbors(pos, state);
+            self.update_switch_neighbors(pos, state);
         }
         changed
     }
 
     /// Notify the neighbors of the switch and its support after a power change or removal.
-    pub(crate) fn update_face_switch_neighbors(&mut self, pos: BlockPos, state: u32) {
-        if let Some(direction) = face_attachment_direction(state) {
+    pub(crate) fn update_switch_neighbors(&mut self, pos: BlockPos, state: u32) {
+        if let Some(direction) = switch_support(state) {
             self.update_neighbors_at(pos);
-            self.update_neighbors_at(step(pos, direction.opposite()));
+            self.update_neighbors_at(step(pos, direction));
         }
     }
 
@@ -225,7 +302,14 @@ impl World {
                 }
             } else if matches!(
                 block_states().name(neighbor_state),
-                Some(WIRE | LEVER | STONE_BUTTON | TORCH | WALL_TORCH | REDSTONE_BLOCK)
+                Some(
+                    WIRE | LEVER
+                        | STONE_BUTTON
+                        | STONE_PRESSURE_PLATE
+                        | TORCH
+                        | WALL_TORCH
+                        | REDSTONE_BLOCK
+                )
             ) || (is_diode(block_states().name(neighbor_state)) && {
                 let facing = diode_input_direction(neighbor_state);
                 facing == direction || facing == direction.opposite()
@@ -526,7 +610,7 @@ impl World {
                 continue;
             };
             let to = direction.opposite();
-            let weak = if powered_face_switch(state)
+            let weak = if powered_switch(state)
                 || torch_outputs(state, to)
                 || block_states().name(state) == Some(REDSTONE_BLOCK)
             {
@@ -575,7 +659,7 @@ impl World {
         to: Direction,
         include_wire: bool,
     ) -> usize {
-        if (powered_face_switch(state) && face_attachment_direction(state) == Some(to.opposite()))
+        if (powered_switch(state) && switch_support(state) == Some(to))
             || (to == Direction::Up && torch_outputs(state, to))
         {
             15

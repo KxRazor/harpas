@@ -178,6 +178,10 @@ This table is the base of the parity report published with every release ([relea
   then compares the button, dust and lamps with Harpas tick by tick. It compares the saved release
   tick partway through the pulse and checks the remaining delay after Harpas reloads. An engine test
   covers placement on all three attachment faces, loss of support and the full pulse from a player click.
+- **Stone pressure plates.** `stone_pressure_plate_parity` checks that a falling pig activates the plate,
+  a dropped item leaves it idle, and the pig keeps it active through the first check. Harpas reloads
+  the saved check and compares the release of the plate, dust and lamps with vanilla tick by tick.
+  An engine test covers placement, player activation, spectators and loss of support.
 - **Shipwreck map chests.** `chest_parity` compares the live menu, saved items, drops, buried treasure
   coordinates and all 16,384 pixels of the initial preview with vanilla 26.1. It checks the named empty map
   when no destination is found and the image and red X sent while holding the map before and after restart.

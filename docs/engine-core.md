@@ -73,7 +73,10 @@ A lit torch weakly powers adjacent blocks except its support and strongly powers
 Eight turn-offs at the same position within 60 game ticks burn out the torch, emit the burnout event,
 and schedule a recovery check after 160 game ticks. The level keeps recent turn-offs in memory; the
 scheduled check follows the same chunk persistence as other block ticks.
-Redstone dust carries lever or torch power along level surfaces and across one-block steps in loaded
+Repeaters read from behind and send power 15 to the block in front. A click cycles the delay through
+2, 4, 6 and 8 game ticks. An input pulse shorter than the configured delay produces a pulse of that
+duration. A repeater pointing into either side holds the output while it supplies power.
+Redstone dust carries lever, torch or repeater power along level surfaces and across one-block steps in loaded
 chunks, losing one level per wire after the first. A stone step passes power in both directions if there
 is no conducting block above the lower wire; a glass step only passes power uphill. A powered wire can
 light a lamp below it or along a connected side, directly or through a conducting block. Players can
@@ -81,7 +84,7 @@ switch isolated dust between a cross and a dot. When a chunk arrives, its edges 
 neighbors are checked for signal changes missed while it was absent. The lamp lights immediately and
 schedules a four-tick delay when power is removed.
 If the signal still depends on an unloaded chunk, the lamp waits and checks again before turning off.
-The chunk stores pending lamp and torch ticks and preserves ticks for unsupported blocks.
+The chunk stores pending lamp, torch and repeater ticks and preserves ticks for unsupported blocks.
 Normal furnace block entities tick after entities.
 
 Connection threads queue entry, departure, movement and verified chat for the connection phase, and translate the resulting

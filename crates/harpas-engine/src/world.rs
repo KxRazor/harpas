@@ -514,6 +514,8 @@ pub struct World {
     /// Scheduled fluid and supported block ticks for the loaded chunks.
     pub(crate) fluid_ticks: LevelTicks<FluidType>,
     pub(crate) block_ticks: LevelTicks<&'static str>,
+    /// Repeaters already queued to run later in the current tick.
+    pub(crate) due_repeaters: HashSet<BlockPos>,
     pub(crate) torch_history: crate::redstone::TorchHistory,
     /// Loaded furnaces that can cook, are burning or have progress left to cool.
     pub(crate) active_furnaces: BTreeSet<BlockPos>,
@@ -734,6 +736,7 @@ impl World {
             game_time,
             fluid_ticks: LevelTicks::default(),
             block_ticks: LevelTicks::default(),
+            due_repeaters: HashSet::new(),
             torch_history: crate::redstone::TorchHistory::default(),
             active_furnaces: BTreeSet::new(),
             random: LegacyRandom::new(0),
@@ -1277,13 +1280,23 @@ impl World {
             self.wanted_set.contains(&pos)
                 && matches!(self.chunks.get(&pos), Some(ChunkState::Loaded(_)))
         });
+        self.due_repeaters.extend(
+            blocks
+                .iter()
+                .filter(|tick| tick.kind == crate::redstone::REPEATER)
+                .map(|tick| tick.pos),
+        );
         for tick in blocks {
+            if tick.kind == crate::redstone::REPEATER {
+                self.due_repeaters.remove(&tick.pos);
+            }
             self.mark_changed(tick.pos.chunk());
             if let Some(state) = self.block_state(tick.pos)
                 && block_states().name(state) == Some(tick.kind)
             {
                 match tick.kind {
                     crate::redstone::LAMP => self.tick_lamp(tick.pos, state),
+                    crate::redstone::REPEATER => self.tick_repeater(tick.pos, state),
                     crate::redstone::TORCH | crate::redstone::WALL_TORCH => {
                         self.tick_torch(tick.pos, state, tick.kind);
                     }
@@ -2268,6 +2281,7 @@ mod tests {
             game_time: 0,
             fluid_ticks: LevelTicks::default(),
             block_ticks: LevelTicks::default(),
+            due_repeaters: HashSet::new(),
             torch_history: crate::redstone::TorchHistory::default(),
             active_furnaces: BTreeSet::new(),
             random: LegacyRandom::new(0),
@@ -5858,6 +5872,33 @@ mod tests {
                 &[("facing", "west"), ("lit", "true")]
             )
         );
+        let repeater = at(11, -51, 5);
+        let floor = at(11, -52, 5);
+        let world = game.world.as_mut().unwrap();
+        world
+            .set_block_state(floor, state("minecraft:glass", &[]))
+            .unwrap();
+        world
+            .set_block_state(
+                at(11, -51, 4),
+                state("minecraft:lever", &[("face", "floor"), ("powered", "true")]),
+            )
+            .unwrap();
+        place(&mut game, "minecraft:repeater", floor, Face::Up, top);
+        let repeater_state = |delay, powered| {
+            state(
+                "minecraft:repeater",
+                &[("facing", "north"), ("delay", delay), ("powered", powered)],
+            )
+        };
+        assert_eq!(block(&game, repeater), repeater_state("1", "false"));
+        for delay in ["2", "3", "4", "1"] {
+            // Using the repeater consumes the click, even with another block in hand.
+            place(&mut game, "minecraft:stone", repeater, Face::Up, top);
+            assert_eq!(block(&game, repeater), repeater_state(delay, "true"));
+            assert!(states.is_air(block(&game, at(11, -50, 5))));
+        }
+
         for _ in 0..4 {
             number += 1;
             tick(&mut game, number);

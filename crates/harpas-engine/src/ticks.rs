@@ -246,13 +246,24 @@ impl<T: Copy + Eq + Hash> LevelTicks<T> {
     /// position whose chunk has no ticks, because it is not loaded, gets none, as in vanilla. Returns whether
     /// the tick was scheduled.
     pub(crate) fn schedule(&mut self, kind: T, pos: BlockPos, game_time: i64, delay: i32) -> bool {
+        self.schedule_with_priority(kind, pos, game_time, delay, 0)
+    }
+
+    pub(crate) fn schedule_with_priority(
+        &mut self,
+        kind: T,
+        pos: BlockPos,
+        game_time: i64,
+        delay: i32,
+        priority: i32,
+    ) -> bool {
         let sub_tick = self.sub_tick_count;
         self.sub_tick_count += 1;
         let tick = ScheduledTick {
             kind,
             pos,
             trigger: game_time + i64::from(delay),
-            priority: 0,
+            priority,
             sub_tick,
         };
         let chunk = pos.chunk();

@@ -321,6 +321,13 @@ impl BlockBehavior {
             .is_some_and(|faces| faces & (1 << (8 + face as u8)) != 0)
     }
 
+    /// Whether the top support shape covers the outer two pixels on all sides (`SupportType.RIGID`).
+    pub fn is_top_rigid(&self, id: u32) -> bool {
+        self.sturdy
+            .get(id as usize)
+            .is_some_and(|faces| faces & RIGID_TOP != 0)
+    }
+
     /// Whether the state occludes the blocks beside it entirely (`BlockState.isSolidRender`): the block can
     /// occlude and its occlusion shape is a full block.
     pub fn is_solid_render(&self, id: u32) -> bool {
@@ -756,6 +763,8 @@ fn face_mask(boxes: &[ShapeBox], face: Face) -> FaceMask {
     mask
 }
 
+const RIGID_TOP: u16 = 1 << 14;
+
 fn full_faces(boxes: &[ShapeBox]) -> u16 {
     let mut faces = 0;
     for face in Face::ALL {
@@ -784,6 +793,18 @@ fn full_faces(boxes: &[ShapeBox]) -> u16 {
         }
         if covered.iter().all(|row| *row == u32::MAX) {
             faces |= 1 << face as u8;
+        }
+        if face == Face::Up
+            && covered.iter().enumerate().all(|(row, &bits)| {
+                let ring = if (4..28).contains(&row) {
+                    0xf000_000f
+                } else {
+                    u32::MAX
+                };
+                bits & ring == ring
+            })
+        {
+            faces |= RIGID_TOP;
         }
         // The center column (`Block.column(2, 0, 10)`) is 2/16 wide in X and Z, from 7/16 to 9/16, and rises
         // 10/16 from the bottom: on the top and bottom faces it is the middle square, on the side faces a

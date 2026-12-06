@@ -166,6 +166,10 @@ This table is the base of the parity report published with every release ([relea
   each placed, its random tail and every block of the chunk and its eight neighbors.
 - **Heightmaps of gameplay blocks.** Predicates are compared for terrain and carver blocks; the classification of
   other blocks is provisional until block updates exist.
+- **Redstone repeaters.** `redstone_parity` compares the four delays tick by tick, output through a
+  conducting block or dust across a chunk border, short pulses, side locking by a second repeater and
+  loss of support. It compares pending ticks in the Anvil saves and checks that they run after Harpas
+  reloads. An engine test covers placement with an active input and cycling the delay with a click.
 - **Shipwreck map chests.** `chest_parity` compares the live menu, saved items, drops, buried treasure
   coordinates and all 16,384 pixels of the initial preview with vanilla 26.1. It checks the named empty map
   when no destination is found and the image and red X sent while holding the map before and after restart.

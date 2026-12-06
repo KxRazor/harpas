@@ -1,4 +1,4 @@
-//! Mining speed and harvest rules for vanilla pickaxes and shovels.
+//! Mining speed and harvest rules for vanilla pickaxes, shovels and axes.
 
 use std::io;
 
@@ -14,6 +14,7 @@ use crate::world::World;
 pub struct MiningRules {
     pickaxe_blocks: Vec<bool>,
     shovel_blocks: Vec<bool>,
+    axe_blocks: Vec<bool>,
     incorrect_wooden: Vec<bool>,
     incorrect_stone: Vec<bool>,
     incorrect_iron: Vec<bool>,
@@ -54,6 +55,7 @@ impl MiningRules {
         Ok(Self {
             pickaxe_blocks: data.block_tag_states("minecraft:mineable/pickaxe")?,
             shovel_blocks: data.block_tag_states("minecraft:mineable/shovel")?,
+            axe_blocks: data.block_tag_states("minecraft:mineable/axe")?,
             incorrect_wooden: data.block_tag_states("minecraft:incorrect_for_wooden_tool")?,
             incorrect_stone: data.block_tag_states("minecraft:incorrect_for_stone_tool")?,
             incorrect_iron: data.block_tag_states("minecraft:incorrect_for_iron_tool")?,
@@ -79,6 +81,7 @@ impl MiningRules {
         let blocks = match kind {
             "pickaxe" => &self.pickaxe_blocks,
             "shovel" => &self.shovel_blocks,
+            "axe" => &self.axe_blocks,
             _ => return mining,
         };
         let (speed, durability, incorrect) = match material {

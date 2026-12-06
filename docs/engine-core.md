@@ -104,10 +104,9 @@ gameplay work. The logic thread publishes chat sessions before messages and give
 sessions; verification and each recipient's acknowledgement window stay on the connection thread
 ([java-connection.md](java-connection.md#chat-signing)).
 
-Pickaxes and shovels use the installed block tags for mining speed and harvest eligibility in all six
+Pickaxes, shovels and axes use the installed block tags for mining speed and harvest eligibility in all six
 materials. The server uses the held tool for break progress and block loot. A completed break updates
-the tool's saved damage
-and notifies its owner when the tool wears out.
+the tool's saved damage and notifies its owner when the tool wears out.
 
 The inventory and crafting table menus share click rules and the data pack's shaped and shapeless recipes.
 Each opened table has its own grid, window ID and synchronization state; its main inventory and hotbar slots

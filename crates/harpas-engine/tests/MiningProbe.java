@@ -71,11 +71,14 @@ public final class MiningProbe {
                 for (var item : List.of(Items.WOODEN_PICKAXE, Items.STONE_PICKAXE, Items.IRON_PICKAXE,
                         Items.DIAMOND_PICKAXE, Items.GOLDEN_PICKAXE, Items.NETHERITE_PICKAXE,
                         Items.WOODEN_SHOVEL, Items.STONE_SHOVEL, Items.IRON_SHOVEL,
-                        Items.DIAMOND_SHOVEL, Items.GOLDEN_SHOVEL, Items.NETHERITE_SHOVEL)) {
+                        Items.DIAMOND_SHOVEL, Items.GOLDEN_SHOVEL, Items.NETHERITE_SHOVEL,
+                        Items.WOODEN_AXE, Items.STONE_AXE, Items.IRON_AXE,
+                        Items.DIAMOND_AXE, Items.GOLDEN_AXE, Items.NETHERITE_AXE)) {
                     for (var name : List.of("stone", "cobblestone", "coal_ore", "iron_ore", "deepslate_iron_ore",
                             "gold_ore", "redstone_ore", "diamond_ore", "deepslate_diamond_ore", "obsidian",
                             "crying_obsidian", "ancient_debris",
-                            "dirt", "short_grass", "sand", "gravel", "clay", "soul_sand")) {
+                            "dirt", "short_grass", "sand", "gravel", "clay", "soul_sand",
+                            "oak_log", "spruce_planks", "bookshelf", "pumpkin")) {
                         var block = BuiltInRegistries.BLOCK.getValue(net.minecraft.resources.Identifier.withDefaultNamespace(name));
                         var state = block.defaultBlockState();
                         var tool = new ItemStack(item);

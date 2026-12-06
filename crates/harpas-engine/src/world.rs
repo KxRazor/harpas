@@ -4132,6 +4132,7 @@ mod tests {
                 &["stone", "coal_ore", "iron_ore", "diamond_ore", "obsidian"][..],
             ),
             ("mineable/shovel", &["dirt"][..]),
+            ("mineable/axe", &["oak_log"][..]),
             ("needs_stone_tool", &["iron_ore"][..]),
             ("needs_iron_tool", &["diamond_ore"][..]),
             ("needs_diamond_tool", &["obsidian"][..]),

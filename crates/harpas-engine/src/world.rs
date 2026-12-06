@@ -1312,7 +1312,9 @@ impl World {
                     crate::redstone::LAMP => self.tick_lamp(tick.pos, state),
                     crate::redstone::REPEATER => self.tick_repeater(tick.pos, state),
                     crate::redstone::COMPARATOR => self.tick_comparator(tick.pos, state),
-                    crate::redstone::STONE_BUTTON => self.tick_stone_button(tick.pos, state),
+                    button if crate::redstone::button_id(button).is_some() => {
+                        self.tick_button(tick.pos, state);
+                    }
                     crate::redstone::TORCH | crate::redstone::WALL_TORCH => {
                         self.tick_torch(tick.pos, state, tick.kind);
                     }
@@ -5236,8 +5238,17 @@ mod tests {
 
     #[test]
     fn stone_button_placement_and_pulse_survive_reload() {
+        button_placement_and_pulse_survive_reload(crate::redstone::STONE_BUTTON, 20);
+    }
+
+    #[test]
+    fn wooden_button_placement_and_pulse_survive_reload() {
+        button_placement_and_pulse_survive_reload("minecraft:warped_button", 30);
+    }
+
+    fn button_placement_and_pulse_survive_reload(kind: &str, duration: i32) {
         use crate::inventory::{HOTBAR, ItemStack};
-        use crate::redstone::{LAMP, STONE_BUTTON, WIRE};
+        use crate::redstone::{LAMP, WIRE};
         use harpas_core::block_behavior::Face;
         use harpas_core::item::items;
 
@@ -5293,7 +5304,7 @@ mod tests {
             ..Default::default()
         };
         player.inventory.slots[HOTBAR] = ItemStack {
-            item: items().id(STONE_BUTTON).unwrap(),
+            item: items().id(kind).unwrap(),
             count: 3,
             components: Default::default(),
         };
@@ -5306,7 +5317,7 @@ mod tests {
             assert_eq!(
                 game.world.as_ref().unwrap().block_state(pos),
                 Some(state(
-                    STONE_BUTTON,
+                    kind,
                     &[
                         ("face", attachment),
                         ("facing", facing),
@@ -5322,14 +5333,15 @@ mod tests {
             neighbor::UPDATE_LIMIT,
         ));
         game.use_item_on(0, false, button, Face::Up, [0.5; 3], 4);
+        let lamp_off = duration + 4;
         let check = |world: &World, elapsed| {
-            let powered = if elapsed < 20 { "true" } else { "false" };
-            let lit = if elapsed < 24 { "true" } else { "false" };
-            let power = if elapsed < 20 { "15" } else { "0" };
+            let powered = if elapsed < duration { "true" } else { "false" };
+            let lit = if elapsed < lamp_off { "true" } else { "false" };
+            let power = if elapsed < duration { "15" } else { "0" };
             assert_eq!(
                 world.block_state(button),
                 Some(state(
-                    STONE_BUTTON,
+                    kind,
                     &[("face", "floor"), ("facing", "south"), ("powered", powered)]
                 )),
             );
@@ -5342,7 +5354,7 @@ mod tests {
             );
             assert_eq!(world.block_state(at(8, -50, 10)), Some(air));
         };
-        for elapsed in 0..=24 {
+        for elapsed in 0..=lamp_off {
             if elapsed == 8 {
                 game.use_item_on(0, false, button, Face::Up, [0.5; 3], 5);
                 game.world.take().unwrap().flush().unwrap();
@@ -5352,7 +5364,7 @@ mod tests {
             }
             let world = game.world.as_mut().unwrap();
             check(world, elapsed);
-            if elapsed < 24 {
+            if elapsed < lamp_off {
                 world.tick_scheduled();
             }
         }

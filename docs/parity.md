@@ -174,10 +174,11 @@ This table is the base of the parity report published with every release ([relea
   the power of dust across a chunk border, and the saved output and remaining delay across reload.
   An engine test covers placement, switching modes with a click and changing power through the chest menu.
   Other analog sources and unpacking unopened loot through a comparator remain pending.
-- **Stone buttons.** `stone_button_parity` uses a Java client to press a vanilla button twice,
-  then compares the button, dust and lamps with Harpas tick by tick. It compares the saved release
-  tick partway through the pulse and checks the remaining delay after Harpas reloads. An engine test
-  covers placement on all three attachment faces, loss of support and the full pulse from a player click.
+- **Buttons.** `stone_button_parity` uses a Java client to press stone and oak buttons twice each,
+  then compares the buttons, dust and lamps with Harpas tick by tick. It compares the saved release
+  tick partway through each pulse and checks the remaining delay after Harpas reloads. Engine tests
+  cover placement on all three attachment faces, loss of support and the full pulse for stone and
+  warped buttons. Activation by projectiles is pending.
 - **Pressure plates.** `pressure_plate_parity` checks that a falling pig activates a stone plate and a
   dropped item activates an oak plate. The item leaves the stone plate idle, and both plates stay
   active through the first occupancy check. Harpas reloads each saved check and compares the release

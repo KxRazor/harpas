@@ -514,8 +514,8 @@ pub struct World {
     /// Scheduled fluid and supported block ticks for the loaded chunks.
     pub(crate) fluid_ticks: LevelTicks<FluidType>,
     pub(crate) block_ticks: LevelTicks<&'static str>,
-    /// Repeaters already queued to run later in the current tick.
-    pub(crate) due_repeaters: HashSet<BlockPos>,
+    /// Diodes already queued to run later in the current tick.
+    pub(crate) due_diodes: HashSet<(BlockPos, &'static str)>,
     pub(crate) torch_history: crate::redstone::TorchHistory,
     /// Loaded furnaces that can cook, are burning or have progress left to cool.
     pub(crate) active_furnaces: BTreeSet<BlockPos>,
@@ -736,7 +736,7 @@ impl World {
             game_time,
             fluid_ticks: LevelTicks::default(),
             block_ticks: LevelTicks::default(),
-            due_repeaters: HashSet::new(),
+            due_diodes: HashSet::new(),
             torch_history: crate::redstone::TorchHistory::default(),
             active_furnaces: BTreeSet::new(),
             random: LegacyRandom::new(0),
@@ -1280,15 +1280,15 @@ impl World {
             self.wanted_set.contains(&pos)
                 && matches!(self.chunks.get(&pos), Some(ChunkState::Loaded(_)))
         });
-        self.due_repeaters.extend(
+        self.due_diodes.extend(
             blocks
                 .iter()
-                .filter(|tick| tick.kind == crate::redstone::REPEATER)
-                .map(|tick| tick.pos),
+                .filter(|tick| crate::redstone::is_diode(Some(tick.kind)))
+                .map(|tick| (tick.pos, tick.kind)),
         );
         for tick in blocks {
-            if tick.kind == crate::redstone::REPEATER {
-                self.due_repeaters.remove(&tick.pos);
+            if crate::redstone::is_diode(Some(tick.kind)) {
+                self.due_diodes.remove(&(tick.pos, tick.kind));
             }
             self.mark_changed(tick.pos.chunk());
             if let Some(state) = self.block_state(tick.pos)
@@ -1297,6 +1297,7 @@ impl World {
                 match tick.kind {
                     crate::redstone::LAMP => self.tick_lamp(tick.pos, state),
                     crate::redstone::REPEATER => self.tick_repeater(tick.pos, state),
+                    crate::redstone::COMPARATOR => self.tick_comparator(tick.pos, state),
                     crate::redstone::TORCH | crate::redstone::WALL_TORCH => {
                         self.tick_torch(tick.pos, state, tick.kind);
                     }
@@ -2281,7 +2282,7 @@ mod tests {
             game_time: 0,
             fluid_ticks: LevelTicks::default(),
             block_ticks: LevelTicks::default(),
-            due_repeaters: HashSet::new(),
+            due_diodes: HashSet::new(),
             torch_history: crate::redstone::TorchHistory::default(),
             active_furnaces: BTreeSet::new(),
             random: LegacyRandom::new(0),
@@ -6844,6 +6845,44 @@ mod tests {
             game.world.as_mut().unwrap().set_block_state(above, air),
             Some(stone)
         );
+        let comparator = BlockPos {
+            z: chest.z + 1,
+            ..chest
+        };
+        let comparator_floor = BlockPos {
+            y: comparator.y - 1,
+            ..comparator
+        };
+        let world = game.world.as_mut().unwrap();
+        world.set_block_state(comparator, air);
+        world.set_block_state(comparator_floor, stone);
+        game.players[0].inventory.slots[HOTBAR] = stack(crate::redstone::COMPARATOR, 1);
+        game.use_item_on(0, false, comparator_floor, Face::Up, [0.5; 3], 3);
+        assert!(game.players[0].inventory.slots[HOTBAR].is_empty());
+        let check_comparator = |game: &Game, mode, powered, strength| {
+            let world = game.world.as_ref().unwrap();
+            let expected = states
+                .state(
+                    crate::redstone::COMPARATOR,
+                    [("facing", "north"), ("mode", mode), ("powered", powered)],
+                )
+                .unwrap()
+                .0;
+            assert_eq!(world.block_state(comparator), Some(expected));
+            assert_eq!(
+                world
+                    .container_tag(comparator, crate::redstone::COMPARATOR)
+                    .unwrap()
+                    .unwrap()
+                    .get("OutputSignal"),
+                Some(&Nbt::Int(strength))
+            );
+        };
+        check_comparator(&game, "compare", "false", 0);
+        game.use_item_on(0, false, comparator, Face::Up, [0.5; 3], 4);
+        check_comparator(&game, "subtract", "false", 0);
+        game.use_item_on(0, false, comparator, Face::Up, [0.5; 3], 5);
+        check_comparator(&game, "compare", "false", 0);
         first.try_iter().for_each(drop);
         second.try_iter().for_each(drop);
         game.players[0].inventory.slots[HOTBAR] = stack("minecraft:diamond", 9);
@@ -6873,6 +6912,10 @@ mod tests {
         };
         // Shift-click into slot zero, then take half from a second viewer's screen before the next tick.
         click(&mut game, 0, 54, 0, 1);
+        game.world.as_mut().unwrap().tick_scheduled();
+        check_comparator(&game, "compare", "false", 0);
+        game.world.as_mut().unwrap().tick_scheduled();
+        check_comparator(&game, "compare", "true", 1);
         click(&mut game, 1, 0, 1, 0);
         assert_eq!(
             game.players[1].inventory.carried,

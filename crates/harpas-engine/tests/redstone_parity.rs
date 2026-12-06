@@ -1,4 +1,4 @@
-//! Compare levers, torches, repeaters, wire and lamps in a frozen vanilla world, one game tick at a time.
+//! Compare levers, torches, diodes, wire and lamps in a frozen vanilla world, one game tick at a time.
 
 #[allow(dead_code)]
 #[path = "../../harpas-worldgen/tests/reference/mod.rs"]
@@ -533,6 +533,184 @@ fn repeaters_delay_signals_across_a_chunk_border_and_survive_reload() {
         step(&mut server, elapsed);
         world.tick_scheduled();
         check_lock(&mut server, &world, "false", powered);
+    }
+    server.stop();
+}
+
+#[test]
+#[ignore = "needs Mojang's server: docs/parity.md#locally"]
+fn comparators_read_chests_and_side_signals_across_chunk_borders() {
+    let reference = Reference::required();
+    let dir = reference.temp.0.join("vanilla");
+    let mut server = start_flat(&reference, &dir);
+    server.command("forceload add 0 0 31 15");
+    server.command("setblock 13 65 4 chest");
+    // Half a chest of full stacks gives power 8, including the nonempty-container point.
+    for slot in 0..13 {
+        server.command(&format!(
+            "item replace block 13 65 4 container.{slot} with stone 64"
+        ));
+    }
+    server.command("item replace block 13 65 4 container.13 with ender_pearl 16");
+    let mut world = copy_circuit(&mut server, &reference, &dir);
+    let harpas = reference.temp.0.join("harpas");
+    let chunks = [ChunkPos { x: 0, z: 0 }, ChunkPos { x: 1, z: 0 }];
+    let at = |x, z| BlockPos { x, y: 65, z };
+    for z in [4, 10, 11, 12] {
+        for x in 14..=17 {
+            set(
+                &mut server,
+                &mut world,
+                BlockPos { y: 64, ..at(x, z) },
+                "minecraft:stone",
+                &[],
+            );
+        }
+    }
+    set(&mut server, &mut world, at(14, 4), "minecraft:stone", &[]);
+    set(
+        &mut server,
+        &mut world,
+        at(15, 3),
+        "minecraft:redstone_block",
+        &[],
+    );
+    set(
+        &mut server,
+        &mut world,
+        at(15, 13),
+        "minecraft:redstone_block",
+        &[],
+    );
+    for (z, mode) in [(4, "compare"), (10, "subtract")] {
+        set(
+            &mut server,
+            &mut world,
+            at(15, z),
+            "minecraft:comparator",
+            &[("facing", "west"), ("mode", mode)],
+        );
+        for x in (16..=17).rev() {
+            set(
+                &mut server,
+                &mut world,
+                at(x, z),
+                "minecraft:redstone_wire",
+                &[("east", "side"), ("west", "side")],
+            );
+        }
+    }
+    for z in (11..=12).rev() {
+        set(
+            &mut server,
+            &mut world,
+            at(15, z),
+            "minecraft:redstone_wire",
+            &[("north", "side"), ("south", "side")],
+        );
+    }
+    let check = |server: &mut Server, world: &World, powers: [u8; 2]| {
+        for ((z, mode), power) in [(4, "compare"), (10, "subtract")].into_iter().zip(powers) {
+            let powered = if power == 0 { "false" } else { "true" };
+            compare_block(
+                server,
+                world,
+                at(15, z),
+                "minecraft:comparator",
+                &[("facing", "west"), ("mode", mode), ("powered", powered)],
+            );
+            compare_block(
+                server,
+                world,
+                at(16, z),
+                "minecraft:redstone_wire",
+                &[
+                    ("east", "side"),
+                    ("west", "side"),
+                    ("power", &power.to_string()),
+                ],
+            );
+            compare_block(
+                server,
+                world,
+                at(17, z),
+                "minecraft:redstone_wire",
+                &[
+                    ("east", "side"),
+                    ("west", "side"),
+                    ("power", &power.saturating_sub(1).to_string()),
+                ],
+            );
+        }
+    };
+    set(&mut server, &mut world, at(15, 3), "minecraft:air", &[]);
+    set(
+        &mut server,
+        &mut world,
+        at(14, 10),
+        "minecraft:redstone_block",
+        &[],
+    );
+    check(&mut server, &world, [0, 0]);
+    let saved = |root: &Path| {
+        read_chunk(
+            &dimension_dir(root, "minecraft:overworld").join("region"),
+            0,
+            0,
+        )
+        .unwrap()
+        .unwrap()
+    };
+    let mut elapsed = 0;
+    for (before, after) in [([0, 0], [8, 1]), ([8, 1], [0, 0])] {
+        elapsed += 1;
+        step(&mut server, elapsed);
+        world.tick_scheduled();
+        check(&mut server, &world, before);
+        server.command("save-all flush");
+        server.wait_for("Saved the game");
+        world.flush().unwrap();
+        let actual = saved(&harpas);
+        let expected = saved(&dir.join("world"));
+        assert_eq!(actual.get("block_ticks"), expected.get("block_ticks"));
+        for (z, power) in [4, 10].into_iter().zip(before) {
+            for chunk in [&actual, &expected] {
+                let Some(harpas_core::nbt::Nbt::List(harpas_core::nbt::List::Compound(tags))) =
+                    chunk.get("block_entities")
+                else {
+                    panic!("missing circuit block entities");
+                };
+                let tag = tags
+                    .iter()
+                    .find(|tag| {
+                        tag.get("id") == Some(&harpas_core::nbt::Nbt::from("minecraft:comparator"))
+                            && tag.get("z") == Some(&harpas_core::nbt::Nbt::Int(z))
+                    })
+                    .expect("saved comparator");
+                assert_eq!(
+                    tag.get("OutputSignal"),
+                    Some(&harpas_core::nbt::Nbt::Int(i32::from(power)))
+                );
+            }
+        }
+        drop(world);
+        world = load(&harpas, &chunks);
+        check(&mut server, &world, before);
+        elapsed += 1;
+        step(&mut server, elapsed);
+        world.tick_scheduled();
+        check(&mut server, &world, after);
+        if elapsed == 2 {
+            set(&mut server, &mut world, at(13, 4), "minecraft:air", &[]);
+            set(
+                &mut server,
+                &mut world,
+                at(15, 11),
+                "minecraft:redstone_block",
+                &[],
+            );
+            check(&mut server, &world, after);
+        }
     }
     server.stop();
 }

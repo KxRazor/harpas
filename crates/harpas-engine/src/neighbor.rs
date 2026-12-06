@@ -24,10 +24,11 @@ use log::error;
 
 use crate::block::{self, BlockPos};
 use crate::chest::CHEST;
+use crate::container_storage::new_tag;
 use crate::furnace::{FURNACE, Furnace};
 use crate::redstone::{
-    LAMP, LEVER, REPEATER, TORCH, WALL_TORCH, WIRE, diode_input_direction, powered_lever,
-    supports_wire, torch_support,
+    COMPARATOR, LAMP, LEVER, REPEATER, TORCH, WALL_TORCH, WIRE, diode_input_direction, is_diode,
+    powered_lever, supports_wire, torch_support,
 };
 use crate::world::{ChunkState, World};
 
@@ -206,6 +207,17 @@ impl World {
             } else {
                 self.furnace_with_items(pos, tag, &Furnace::default())?
             })
+        } else if new_name == COMPARATOR && old_name != Some(COMPARATOR) {
+            let mut tag = if block_behavior().has_block_entity(old) {
+                self.block_entity_tag(pos)?;
+                new_tag(pos, COMPARATOR)
+            } else {
+                self.container_tag(pos, COMPARATOR)?
+                    .cloned()
+                    .unwrap_or_else(|| new_tag(pos, COMPARATOR))
+            };
+            tag.insert("OutputSignal", 0);
+            Some(tag)
         } else {
             None
         };
@@ -271,16 +283,16 @@ impl World {
                 self.notify_neighbors(step(pos, direction), None);
             }
         }
-        if old_name == Some(REPEATER) && new_name != REPEATER && flags & UPDATE_NEIGHBORS != 0 {
-            self.update_repeater_output(pos, old);
+        if is_diode(old_name) && old_name != Some(new_name) && flags & UPDATE_NEIGHBORS != 0 {
+            self.update_diode_output(pos, old);
         }
         // `onPlace`, as the chunk sets the block.
         self.liquid_changed(pos, state, delay);
-        if new_name == REPEATER
+        if (new_name == REPEATER || (new_name == COMPARATOR && old_name != Some(COMPARATOR)))
             && flags & UPDATE_KNOWN_SHAPE == 0
             && self.block_state(pos) == Some(state)
         {
-            self.update_repeater_output(pos, state);
+            self.update_diode_output(pos, state);
         }
         let placed_wire =
             flags & UPDATE_NEIGHBORS != 0 && new_name == WIRE && old_name != Some(WIRE);
@@ -302,6 +314,9 @@ impl World {
         }
         if flags & UPDATE_NEIGHBORS != 0 {
             self.update_neighbors_at(pos);
+            if was_chest || is_chest {
+                self.chest_signal_changed(pos);
+            }
         }
         if flags & UPDATE_KNOWN_SHAPE == 0 && recursion > 0 {
             let flags = flags & !(UPDATE_NEIGHBORS | UPDATE_SUPPRESS_DROPS);
@@ -403,11 +418,36 @@ impl World {
     }
 
     /// `DiodeBlock.updateNeighborsInFront`: the output block, then its neighbors except the diode.
-    fn update_repeater_output(&mut self, pos: BlockPos, state: u32) {
+    pub(crate) fn update_diode_output(&mut self, pos: BlockPos, state: u32) {
         let input = diode_input_direction(state);
         let output = step(pos, input.opposite());
         self.add_and_run(output, Entry::Neighbor(output));
         self.enqueue_neighbors(output, None, Some(input));
+    }
+
+    /// Inform comparators reading this chest, including through one conducting block.
+    pub(crate) fn chest_signal_changed(&mut self, pos: BlockPos) {
+        for direction in [
+            Direction::West,
+            Direction::East,
+            Direction::North,
+            Direction::South,
+        ] {
+            let mut target = step(pos, direction);
+            if self
+                .block_state(target)
+                .is_some_and(|state| block_behavior().is_redstone_conductor(state))
+            {
+                target = step(target, direction);
+            }
+            if self
+                .block_state(target)
+                .and_then(|state| block_states().name(state))
+                == Some(COMPARATOR)
+            {
+                self.add_and_run(target, Entry::Neighbor(target));
+            }
+        }
     }
 
     fn enqueue_neighbors(
@@ -505,6 +545,7 @@ impl World {
             Some(LAMP) => self.update_lamp(pos, state),
             Some(WIRE) => self.wire_neighbor_changed(pos, state),
             Some(REPEATER) => self.repeater_neighbor_changed(pos, state),
+            Some(COMPARATOR) => self.comparator_neighbor_changed(pos, state),
             Some(kind @ (TORCH | WALL_TORCH)) => self.update_torch(pos, state, kind),
             _ if self.neighborhood_loaded(pos) => self.liquid_changed(pos, state, None),
             _ => {}
@@ -520,8 +561,10 @@ impl World {
             return;
         };
         let name = block_states().name(state);
-        if !matches!(name, Some(CHEST | WIRE | TORCH | WALL_TORCH | REPEATER))
-            && !self.neighborhood_loaded(update.pos)
+        if !matches!(
+            name,
+            Some(CHEST | WIRE | TORCH | WALL_TORCH | REPEATER | COMPARATOR)
+        ) && !self.neighborhood_loaded(update.pos)
         {
             return;
         }
@@ -532,8 +575,8 @@ impl World {
                 Direction::Down => state,
                 _ => self.wire_shape(update.pos, state, false),
             }
-        } else if name == Some(REPEATER) {
-            self.repeater_shape_changed(update.pos, state, update.direction, update.neighbor_state)
+        } else if is_diode(name) {
+            self.diode_shape_changed(update.pos, state, update.direction, update.neighbor_state)
         } else if matches!(name, Some(TORCH | WALL_TORCH)) {
             if update.direction == torch_support(state)
                 && !supports_torch(update.neighbor_state, update.direction)

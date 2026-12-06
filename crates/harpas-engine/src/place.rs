@@ -27,7 +27,7 @@ use crate::furnace::{FURNACE, Furnace};
 use crate::inventory::{self, ItemStack};
 use crate::item_data::ItemCodec;
 use crate::neighbor::step;
-use crate::redstone::{self, LAMP, LEVER, REPEATER, TORCH, WALL_TORCH, WIRE};
+use crate::redstone::{self, COMPARATOR, LAMP, LEVER, REPEATER, TORCH, WALL_TORCH, WIRE};
 use crate::world::World;
 use crate::{Game, neighbor, player};
 
@@ -319,6 +319,12 @@ impl Game {
                     }
                     return Placed::No;
                 }
+                Some(COMPARATOR) if mode != player::GameMode::Adventure => {
+                    if let Some(world) = &mut self.world {
+                        world.toggle_comparator_mode(hit, clicked);
+                    }
+                    return Placed::No;
+                }
                 Some("minecraft:crafting_table") => self.open_crafting_table(index, hit),
                 Some(CHEST) => self.open_chest(index, hit),
                 Some(FURNACE) => self.open_furnace(index, hit),
@@ -415,10 +421,12 @@ impl Game {
         if !world.set_block(pos, state, neighbor::UPDATE_ALL, neighbor::UPDATE_LIMIT) {
             return Placed::No;
         }
-        if let Some(current) = world.block_state(pos)
-            && block_states().name(current) == Some(REPEATER)
-        {
-            world.repeater_placed_by_player(pos, current);
+        if let Some(current) = world.block_state(pos) {
+            match block_states().name(current) {
+                Some(REPEATER) => world.repeater_placed_by_player(pos, current),
+                Some(COMPARATOR) => world.comparator_placed_by_player(pos, current),
+                _ => {}
+            }
         }
         Placed::Yes
     }
@@ -444,12 +452,16 @@ impl Game {
                     }
                 });
         }
-        if name == REPEATER {
+        if redstone::is_diode(Some(name)) {
             let world = self.world.as_ref()?;
             let below = world.block_state(step(context.pos, Direction::Down))?;
             return block_behavior().is_top_rigid(below).then(|| {
                 let state = with(block, &[("facing", context.facing.opposite().name())]);
-                world.repeater_shape(context.pos, state)
+                if name == REPEATER {
+                    world.repeater_shape(context.pos, state)
+                } else {
+                    state
+                }
             });
         }
         let short = name.strip_prefix("minecraft:").unwrap_or(name);

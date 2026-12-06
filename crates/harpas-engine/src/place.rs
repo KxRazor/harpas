@@ -28,7 +28,8 @@ use crate::inventory::{self, ItemStack};
 use crate::item_data::ItemCodec;
 use crate::neighbor::step;
 use crate::redstone::{
-    self, COMPARATOR, LAMP, LEVER, REPEATER, STONE_BUTTON, TORCH, WALL_TORCH, WIRE,
+    self, COMPARATOR, LAMP, LEVER, REPEATER, STONE_BUTTON, STONE_PRESSURE_PLATE, TORCH, WALL_TORCH,
+    WIRE,
 };
 use crate::world::World;
 use crate::{Game, neighbor, player};
@@ -507,6 +508,13 @@ impl Game {
                     supports_face_attachment(self.block_at(step(context.pos, support)), outward)
                         .then(|| attached(outward))
                 });
+        }
+        if name == STONE_PRESSURE_PLATE {
+            let below = self
+                .world
+                .as_ref()?
+                .block_state(step(context.pos, Direction::Down))?;
+            return redstone::supports_pressure_plate(below).then_some(block);
         }
         if name == WIRE {
             let world = self.world.as_ref()?;

@@ -456,6 +456,9 @@ as shown by the parity report.
   - [x] Stone buttons attach to floors, walls and ceilings. A click powers nearby dust and the
         support for 20 game ticks. Repeated clicks and the remaining delay across a save and reload
         are compared with vanilla (`stone_button_parity`).
+  - [x] Stone pressure plates power redstone when a player or a supported mob stands on them.
+        Pig activation, dropped items, the 20-tick occupancy check and the saved delay across a chunk reload
+        are compared with vanilla (`stone_pressure_plate_parity`).
 - [ ] Items and data components, inventories and containers, crafting and smelting, loot tables.
   - [x] The item registry, item stacks, and the player's inventory menu in Creative, with its changes sent to
         the client.

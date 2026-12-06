@@ -1275,6 +1275,10 @@ impl World {
     /// (`ServerLevel.tickTime`, then `blockTicks.tick` and `fluidTicks.tick`). Vanilla runs them in the chunks within the simulation
     /// distance; until it exists, that is every chunk in a player's view.
     pub fn tick_scheduled(&mut self) {
+        self.tick_scheduled_with_players(&[]);
+    }
+
+    pub(crate) fn tick_scheduled_with_players(&mut self, players: &[crate::player::PlayerState]) {
         self.game_time += 1;
         // The save stores relative delays, so a waiting tick changes the chunk even before it fires.
         for pos in self
@@ -1309,6 +1313,9 @@ impl World {
                     crate::redstone::REPEATER => self.tick_repeater(tick.pos, state),
                     crate::redstone::COMPARATOR => self.tick_comparator(tick.pos, state),
                     crate::redstone::STONE_BUTTON => self.tick_stone_button(tick.pos, state),
+                    crate::redstone::STONE_PRESSURE_PLATE => {
+                        self.tick_pressure_plate(tick.pos, state, players);
+                    }
                     crate::redstone::TORCH | crate::redstone::WALL_TORCH => {
                         self.tick_torch(tick.pos, state, tick.kind);
                     }
@@ -5355,6 +5362,136 @@ mod tests {
         let world = game.world.as_mut().unwrap();
         assert!(world.set_block(wall, air, neighbor::UPDATE_ALL, neighbor::UPDATE_LIMIT));
         assert_eq!(world.block_state(at(7, -51, 9)), Some(air));
+    }
+
+    #[test]
+    fn stone_pressure_plate_detects_players_and_animals_and_rechecks_occupancy() {
+        use crate::entity::Animal;
+        use crate::inventory::{HOTBAR, ItemStack};
+        use crate::player::{AnimalSpecies, AnimalVariant, Position};
+        use crate::redstone::{LAMP, STONE_PRESSURE_PLATE, WIRE};
+        use harpas_core::block_behavior::Face;
+        use harpas_core::item::items;
+
+        let plate = BlockPos { x: 8, y: -51, z: 8 };
+        let floor = BlockPos { y: -52, ..plate };
+        let direct_lamp = BlockPos { x: 9, ..plate };
+        let relayed_lamp = BlockPos { x: 9, ..floor };
+        let dust = BlockPos { x: 7, ..plate };
+        let states = block_states();
+        let air = states.default_state("minecraft:air").unwrap();
+        let folder = Folder::new();
+        save(&folder, &[(plate.chunk(), DATA_VERSION)]);
+        let mut world = World::open(&folder.0, BIOMES).unwrap();
+        load_chunks(&mut world, &[plate.chunk()]);
+        for pos in [
+            plate,
+            dust,
+            relayed_lamp,
+            BlockPos {
+                y: -53,
+                ..relayed_lamp
+            },
+        ] {
+            world.set_block_state(pos, air).unwrap();
+        }
+        let mut game = Game {
+            pending: Vec::new(),
+            players: Vec::new(),
+            online_players: Arc::default(),
+            world: Some(world),
+            viewers: Vec::new(),
+            stop: None,
+        };
+        let (output, _received) = crate::player::output_channel();
+        game.join(1, profile(), (2, 2), false, output, None);
+        wait_until(|| {
+            game.poll_player_data();
+            game.players[0].data_ready
+        });
+        game.players[0].awaiting_teleport = None;
+        game.players[0].player.position = Position {
+            x: 8.5,
+            y: -51.0,
+            z: 6.5,
+            ..Default::default()
+        };
+        game.players[0].inventory.slots[HOTBAR] = ItemStack {
+            item: items().id(STONE_PRESSURE_PLATE).unwrap(),
+            count: 1,
+            components: Default::default(),
+        };
+        game.use_item_on(0, false, floor, Face::East, [1.0, 0.5, 0.5], 1);
+        let unsupported = BlockPos { x: 9, ..floor };
+        assert_eq!(
+            game.world.as_ref().unwrap().block_state(unsupported),
+            Some(air)
+        );
+        game.use_item_on(0, false, floor, Face::Up, [0.5, 1.0, 0.5], 2);
+
+        let world = game.world.as_mut().unwrap();
+        let state = |powered| {
+            states
+                .state(STONE_PRESSURE_PLATE, [("powered", powered)])
+                .map(|s| s.0)
+        };
+        assert_eq!(world.block_state(plate), state("false"));
+        let lamp = |lit| states.state(LAMP, [("lit", lit)]).map(|s| s.0);
+        for pos in [direct_lamp, relayed_lamp] {
+            world.set_block_state(pos, lamp("false").unwrap()).unwrap();
+        }
+        assert!(world.set_block(
+            dust,
+            states.default_state(WIRE).unwrap(),
+            neighbor::UPDATE_ALL,
+            neighbor::UPDATE_LIMIT,
+        ));
+        world.add_item(
+            2,
+            [8.5, -51.0, 8.5],
+            [0.0; 3],
+            ItemEntity::new(item_stack(1)),
+        );
+        game.players[0].player.position.z = 8.5;
+        game.players[0].player.profile.game_mode = GameMode::Spectator;
+        world.tick_entities(&game.players);
+        assert_eq!(world.block_state(plate), state("false"));
+
+        game.players[0].player.profile.game_mode = GameMode::Survival;
+        world.tick_entities(&game.players);
+        assert_eq!(world.block_state(plate), state("true"));
+        for pos in [direct_lamp, relayed_lamp] {
+            assert_eq!(world.block_state(pos), lamp("true"));
+        }
+        assert_eq!(
+            crate::place::property(world.block_state(dust).unwrap(), "power"),
+            Some("15")
+        );
+        for _ in 0..20 {
+            world.tick_scheduled_with_players(&game.players);
+        }
+        assert_eq!(world.block_state(plate), state("true"));
+        game.players[0].player.position.z = 6.5;
+        for _ in 0..20 {
+            world.tick_scheduled_with_players(&game.players);
+        }
+        assert_eq!(world.block_state(plate), state("false"));
+
+        let pig = Animal::new(
+            AnimalSpecies::Pig,
+            [0.0; 2],
+            10.0,
+            0.0,
+            AnimalVariant::Temperate,
+            Arc::default(),
+        );
+        world
+            .entities
+            .add(3, 3, [8.5, -51.0, 8.5], [0.0; 3], Kind::Animal(pig));
+        world.tick_entities(&game.players);
+        assert_eq!(world.block_state(plate), state("true"));
+        assert!(world.set_block(floor, air, neighbor::UPDATE_ALL, neighbor::UPDATE_LIMIT));
+        assert_eq!(world.block_state(plate), Some(air));
     }
 
     #[test]

@@ -208,7 +208,7 @@ pub(crate) struct Entities {
 }
 
 /// A box in world coordinates: its lower and upper corners.
-type Aabb = [[f64; 3]; 2];
+pub(crate) type Aabb = [[f64; 3]; 2];
 
 // Indices refer to the tick's ordered snapshot, even after an item changes chunks.
 type ItemChunks = HashMap<ChunkPos, BTreeSet<usize>>;
@@ -228,6 +228,24 @@ pub(crate) fn animal_bounds(species: AnimalSpecies, position: [f64; 3]) -> Aabb 
 fn bounds([x, y, z]: [f64; 3], width: f64, height: f64) -> Aabb {
     let half = width / 2.0;
     [[x - half, y, z - half], [x + half, y + height, z + half]]
+}
+
+impl PlayerState {
+    pub(crate) fn pressure_plate_bounds(&self) -> Option<Aabb> {
+        if !self.data_ready
+            || self.disconnecting
+            || self.is_dead()
+            || self.player.profile.game_mode == GameMode::Spectator
+        {
+            return None;
+        }
+        let p = self.player.position;
+        Some(bounds(
+            [p.x, p.y, p.z],
+            f64::from(0.6_f32),
+            f64::from(1.8_f32),
+        ))
+    }
 }
 
 impl Entities {
@@ -352,6 +370,13 @@ impl Entities {
             let slot = self.slot(handle);
             self.network_id[slot] == entity_id
                 && matches!(&self.kind[slot], Some(Kind::Animal(animal)) if animal.health > 0.0)
+        })
+    }
+
+    pub(crate) fn animal_boxes(&self) -> impl Iterator<Item = Aabb> + '_ {
+        self.order.iter().filter_map(|&handle| {
+            let i = self.slot(handle);
+            matches!(self.kind[i], Some(Kind::Animal(_))).then(|| self.animal_box(i))
         })
     }
 
@@ -1078,6 +1103,12 @@ impl World {
     /// Runs the tick of every entity whose chunk a player sees, in order, and removes expired entities
     /// (`entityTickList.forEach(tickNonPassenger)`). Returns the entities removed.
     pub(crate) fn tick_entities(&mut self, players: &[PlayerState]) -> Vec<RemovedEntity> {
+        for bounds in players
+            .iter()
+            .filter_map(PlayerState::pressure_plate_bounds)
+        {
+            self.touch_pressure_plates(bounds);
+        }
         let order = self.entities.order.clone();
         let mut chunks = ItemChunks::new();
         for (index, &handle) in order.iter().enumerate() {
@@ -1114,7 +1145,9 @@ impl World {
                             continue;
                         }
                     }
-                    self.tick_animal(i, players)
+                    let changed = self.tick_animal(i, players);
+                    self.touch_pressure_plates(self.entities.animal_box(i));
+                    changed
                 }
             };
             if changed {

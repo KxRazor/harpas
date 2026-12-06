@@ -1,0 +1,1 @@
+- Light and heavy weighted pressure plates vary their redstone signal with the number of entities and keep pending rechecks across chunk reloads.

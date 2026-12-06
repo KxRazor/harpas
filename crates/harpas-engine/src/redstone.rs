@@ -22,6 +22,8 @@ use crate::world::{ChunkPos, ChunkState, World};
 pub(crate) const LEVER: &str = "minecraft:lever";
 pub(crate) const STONE_BUTTON: &str = "minecraft:stone_button";
 pub(crate) const STONE_PRESSURE_PLATE: &str = "minecraft:stone_pressure_plate";
+const LIGHT_WEIGHTED_PRESSURE_PLATE: &str = "minecraft:light_weighted_pressure_plate";
+const HEAVY_WEIGHTED_PRESSURE_PLATE: &str = "minecraft:heavy_weighted_pressure_plate";
 pub(crate) const LAMP: &str = "minecraft:redstone_lamp";
 pub(crate) const WIRE: &str = "minecraft:redstone_wire";
 pub(crate) const TORCH: &str = "minecraft:redstone_torch";
@@ -88,7 +90,7 @@ pub(crate) fn tick_id(id: &str) -> Option<&'static str> {
     }
 }
 
-/// The stone plate and the members of vanilla 26.1's wooden_pressure_plates tag.
+/// Supported pressure plates, including every member of the wooden_pressure_plates tag.
 pub(crate) fn pressure_plate_id(name: &str) -> Option<&'static str> {
     if !name.ends_with("_pressure_plate") {
         return None;
@@ -96,6 +98,8 @@ pub(crate) fn pressure_plate_id(name: &str) -> Option<&'static str> {
     let name = name.strip_prefix("minecraft:").unwrap_or(name);
     [
         STONE_PRESSURE_PLATE,
+        LIGHT_WEIGHTED_PRESSURE_PLATE,
+        HEAVY_WEIGHTED_PRESSURE_PLATE,
         "minecraft:oak_pressure_plate",
         "minecraft:spruce_pressure_plate",
         "minecraft:birch_pressure_plate",
@@ -114,9 +118,32 @@ pub(crate) fn pressure_plate_id(name: &str) -> Option<&'static str> {
 }
 
 pub(crate) fn powered_switch(state: u32) -> bool {
-    let name = block_states().name(state);
-    (matches!(name, Some(LEVER | STONE_BUTTON)) || name.and_then(pressure_plate_id).is_some())
+    switch_power(state) != 0
+}
+
+fn weighted_plate_divisor(plate: &str) -> Option<usize> {
+    match plate {
+        LIGHT_WEIGHTED_PRESSURE_PLATE => Some(1),
+        HEAVY_WEIGHTED_PRESSURE_PLATE => Some(10),
+        _ => None,
+    }
+}
+
+fn switch_power(state: u32) -> usize {
+    let Some(name) = block_states().name(state) else {
+        return 0;
+    };
+    if weighted_plate_divisor(name).is_some() {
+        property(state, "power")
+            .and_then(|power| power.parse().ok())
+            .unwrap_or(0)
+    } else if (matches!(name, LEVER | STONE_BUTTON) || pressure_plate_id(name).is_some())
         && property(state, "powered") == Some("true")
+    {
+        15
+    } else {
+        0
+    }
 }
 
 fn switch_support(state: u32) -> Option<Direction> {
@@ -211,22 +238,27 @@ fn saved_comparator_output(tag: Option<&Compound>) -> usize {
 
 impl World {
     pub(crate) fn toggle_lever(&mut self, pos: BlockPos, state: u32) {
-        self.set_switch_power(pos, state, !powered_switch(state));
+        self.set_switch_power(pos, state, if powered_switch(state) { 0 } else { 15 });
     }
 
     pub(crate) fn press_stone_button(&mut self, pos: BlockPos, state: u32) {
-        if !powered_switch(state) && self.set_switch_power(pos, state, true) {
+        if !powered_switch(state) && self.set_switch_power(pos, state, 15) {
             self.schedule_redstone(STONE_BUTTON, pos, STONE_BUTTON_PULSE, NORMAL);
         }
     }
 
     pub(crate) fn tick_stone_button(&mut self, pos: BlockPos, state: u32) {
         if powered_switch(state) {
-            self.set_switch_power(pos, state, false);
+            self.set_switch_power(pos, state, 0);
         }
     }
 
-    pub(crate) fn touch_pressure_plates(&mut self, bounds: Aabb, is_item: bool) {
+    pub(crate) fn touch_pressure_plates(
+        &mut self,
+        bounds: Aabb,
+        is_item: bool,
+        players: &[PlayerState],
+    ) {
         let [min, max] = bounds.map(|corner| corner.map(|p| p.floor() as i32));
         for x in min[0]..=max[0] {
             for z in min[2]..=max[2] {
@@ -235,11 +267,10 @@ impl World {
                     if let Some(state) = self.block_state(pos)
                         && let Some(plate) = block_states().name(state).and_then(pressure_plate_id)
                         && (!is_item || plate != STONE_PRESSURE_PLATE)
-                        && property(state, "powered") == Some("false")
+                        && !powered_switch(state)
                         && plate_detects(pos, bounds)
-                        && self.set_switch_power(pos, state, true)
                     {
-                        self.schedule_redstone(plate, pos, PRESSURE_PLATE_RECHECK, NORMAL);
+                        self.check_pressure_plate(pos, state, plate, players);
                     }
                 }
             }
@@ -253,34 +284,52 @@ impl World {
         plate: &'static str,
         players: &[PlayerState],
     ) {
-        if !powered_switch(state) {
-            return;
+        if powered_switch(state) {
+            self.check_pressure_plate(pos, state, plate, players);
         }
-        let occupied = players
+    }
+
+    fn check_pressure_plate(
+        &mut self,
+        pos: BlockPos,
+        state: u32,
+        plate: &'static str,
+        players: &[PlayerState],
+    ) {
+        let divisor = weighted_plate_divisor(plate);
+        let occupants = players
             .iter()
             .filter_map(PlayerState::pressure_plate_bounds)
             .chain(
                 self.entities
                     .pressure_plate_boxes(plate != STONE_PRESSURE_PLATE),
             )
-            .any(|bounds| plate_detects(pos, bounds));
-        if occupied {
-            self.schedule_redstone(plate, pos, PRESSURE_PLATE_RECHECK, NORMAL);
-        } else {
-            self.set_switch_power(pos, state, false);
+            .filter(|&bounds| plate_detects(pos, bounds))
+            .take(divisor.map_or(1, |divisor| 15 * divisor))
+            .count();
+        let power = divisor.map_or(15 * occupants, |divisor| occupants.div_ceil(divisor));
+        if power != switch_power(state) {
+            self.set_switch_power(pos, state, power);
+        }
+        if power != 0 {
+            let delay = if divisor.is_some() {
+                10
+            } else {
+                PRESSURE_PLATE_RECHECK
+            };
+            self.schedule_redstone(plate, pos, delay, NORMAL);
         }
     }
 
-    fn set_switch_power(&mut self, pos: BlockPos, state: u32, powered: bool) -> bool {
-        let state = with(
-            state,
-            &[("powered", if powered { "true" } else { "false" })],
-        );
-        let flags = if block_states()
-            .name(state)
-            .and_then(pressure_plate_id)
-            .is_some()
-        {
+    fn set_switch_power(&mut self, pos: BlockPos, state: u32, power: usize) -> bool {
+        let plate = block_states().name(state).and_then(pressure_plate_id);
+        let signal = if plate.and_then(weighted_plate_divisor).is_some() {
+            ("power", POWER[power])
+        } else {
+            ("powered", if power == 0 { "false" } else { "true" })
+        };
+        let state = with(state, &[signal]);
+        let flags = if plate.is_some() {
             UPDATE_CLIENTS
         } else {
             UPDATE_ALL
@@ -637,19 +686,14 @@ impl World {
                 continue;
             };
             let to = direction.opposite();
-            let weak = if powered_switch(state)
-                || torch_outputs(state, to)
-                || block_states().name(state) == Some(REDSTONE_BLOCK)
-            {
-                15
-            } else {
-                self.diode_signal(neighbor, state, to).max(self.wire_signal(
-                    neighbor,
-                    state,
-                    to,
-                    include_wire,
-                ))
-            };
+            let weak =
+                if torch_outputs(state, to) || block_states().name(state) == Some(REDSTONE_BLOCK) {
+                    15
+                } else {
+                    switch_power(state)
+                        .max(self.diode_signal(neighbor, state, to))
+                        .max(self.wire_signal(neighbor, state, to, include_wire))
+                };
             power = power.max(weak);
             if power < 15 && block_behavior().is_redstone_conductor(state) {
                 for side in Direction::ALL {
@@ -686,9 +730,10 @@ impl World {
         to: Direction,
         include_wire: bool,
     ) -> usize {
-        if (powered_switch(state) && switch_support(state) == Some(to))
-            || (to == Direction::Up && torch_outputs(state, to))
-        {
+        let power = switch_power(state);
+        if power != 0 && switch_support(state) == Some(to) {
+            power
+        } else if to == Direction::Up && torch_outputs(state, to) {
             15
         } else {
             self.diode_signal(source, state, to).max(self.wire_signal(

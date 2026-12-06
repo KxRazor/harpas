@@ -5338,25 +5338,21 @@ mod tests {
             );
             assert_eq!(world.block_state(at(8, -50, 10)), Some(air));
         };
-        for elapsed in 0..=8 {
+        for elapsed in 0..=24 {
+            if elapsed == 8 {
+                game.use_item_on(0, false, button, Face::Up, [0.5; 3], 5);
+                game.world.take().unwrap().flush().unwrap();
+                let mut reopened = World::open(&folder.0, BIOMES).unwrap();
+                load_chunks(&mut reopened, &[chunk]);
+                game.world = Some(reopened);
+            }
             let world = game.world.as_mut().unwrap();
             check(world, elapsed);
-            if elapsed < 8 {
-                world.tick_scheduled();
-            }
-        }
-        game.use_item_on(0, false, button, Face::Up, [0.5; 3], 5);
-        let mut world = game.world.take().unwrap();
-        world.flush().unwrap();
-        drop(world);
-        let mut world = World::open(&folder.0, BIOMES).unwrap();
-        load_chunks(&mut world, &[chunk]);
-        for elapsed in 8..=24 {
-            check(&world, elapsed);
             if elapsed < 24 {
                 world.tick_scheduled();
             }
         }
+        let world = game.world.as_mut().unwrap();
         assert!(world.set_block(wall, air, neighbor::UPDATE_ALL, neighbor::UPDATE_LIMIT));
         assert_eq!(world.block_state(at(7, -51, 9)), Some(air));
     }

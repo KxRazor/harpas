@@ -20,7 +20,7 @@ use harpas_core::block::block_states;
 use harpas_core::block_behavior::block_behavior;
 use harpas_worldgen::BlockGetter;
 use harpas_worldgen::shape_update::{
-    Direction, chest_shape, supports_face_attachment, supports_torch,
+    Direction, chest_shape, loses_face_attachment, supports_torch,
 };
 use log::error;
 
@@ -29,8 +29,8 @@ use crate::chest::CHEST;
 use crate::container_storage::new_tag;
 use crate::furnace::{FURNACE, Furnace};
 use crate::redstone::{
-    COMPARATOR, LAMP, REPEATER, STONE_BUTTON, TORCH, WALL_TORCH, WIRE, connected_direction,
-    diode_input_direction, is_diode, powered_face_switch, supports_wire, torch_support,
+    COMPARATOR, LAMP, REPEATER, STONE_BUTTON, TORCH, WALL_TORCH, WIRE, diode_input_direction,
+    is_diode, powered_face_switch, supports_wire, torch_support,
 };
 use crate::world::{ChunkState, World};
 
@@ -587,10 +587,7 @@ impl World {
                 state
             }
         } else if name == Some(STONE_BUTTON) {
-            let facing = update.direction.opposite();
-            if connected_direction(state) == Some(facing)
-                && !supports_face_attachment(update.neighbor_state, facing)
-            {
+            if loses_face_attachment(state, update.direction, update.neighbor_state) {
                 block::removed(state)
             } else {
                 state

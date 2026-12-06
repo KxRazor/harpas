@@ -6,7 +6,7 @@ use harpas_core::block::block_states;
 use harpas_core::block_behavior::{Face, block_behavior};
 use harpas_core::nbt::{Compound, Nbt};
 use harpas_worldgen::java_hash::sort_small_block_positions;
-use harpas_worldgen::shape_update::{Direction, supports_torch};
+use harpas_worldgen::shape_update::{Direction, face_attachment_direction, supports_torch};
 
 use crate::block::{BlockPos, MAX_Y, MIN_Y};
 use crate::chest::CHEST;
@@ -87,16 +87,6 @@ pub(crate) fn tick_id(id: &str) -> Option<&'static str> {
 pub(crate) fn powered_face_switch(state: u32) -> bool {
     matches!(block_states().name(state), Some(LEVER | STONE_BUTTON))
         && property(state, "powered") == Some("true")
-}
-
-/// `FaceAttachedHorizontalDirectionalBlock.getConnectedDirection`, from the support to the attachment.
-pub(crate) fn connected_direction(state: u32) -> Option<Direction> {
-    match property(state, "face")? {
-        "floor" => Some(Direction::Up),
-        "ceiling" => Some(Direction::Down),
-        "wall" => Direction::from_name(property(state, "facing")?),
-        _ => None,
-    }
 }
 
 pub(crate) fn supports_wire(state: u32) -> bool {
@@ -196,7 +186,7 @@ impl World {
 
     /// Notify the neighbors of the switch and its support after a power change or removal.
     pub(crate) fn update_face_switch_neighbors(&mut self, pos: BlockPos, state: u32) {
-        if let Some(direction) = connected_direction(state) {
+        if let Some(direction) = face_attachment_direction(state) {
             self.update_neighbors_at(pos);
             self.update_neighbors_at(step(pos, direction.opposite()));
         }
@@ -585,7 +575,7 @@ impl World {
         to: Direction,
         include_wire: bool,
     ) -> usize {
-        if (powered_face_switch(state) && connected_direction(state) == Some(to.opposite()))
+        if (powered_face_switch(state) && face_attachment_direction(state) == Some(to.opposite()))
             || (to == Direction::Up && torch_outputs(state, to))
         {
             15

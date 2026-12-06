@@ -86,6 +86,22 @@ pub fn supports_face_attachment(state: u32, direction: Direction) -> bool {
     block_behavior().is_face_sturdy(state, face(direction))
 }
 
+/// The direction from the support to the attached block.
+pub fn face_attachment_direction(state: u32) -> Option<Direction> {
+    match property(state, "face") {
+        Some("floor") => Some(Direction::Up),
+        Some("ceiling") => Some(Direction::Down),
+        _ => facing(state),
+    }
+}
+
+/// Whether the neighbor update removes the support of a lever or button.
+pub fn loses_face_attachment(state: u32, direction: Direction, neighbor: u32) -> bool {
+    let outward = direction.opposite();
+    face_attachment_direction(state) == Some(outward)
+        && !supports_face_attachment(neighbor, outward)
+}
+
 const fn horizontal(direction: Direction) -> bool {
     matches!(
         direction,
@@ -337,19 +353,10 @@ impl Connections {
                 }
             }
             Connecting::FaceAttached => {
-                // The direction from the block to what holds it.
-                let support = match property(state, "face") {
-                    Some("ceiling") => Some(Direction::Up),
-                    Some("floor") => Some(Direction::Down),
-                    _ => facing(state).map(Direction::opposite),
-                };
-                if support != Some(direction) {
-                    return state;
-                }
-                if supports_face_attachment(neighbor, direction.opposite()) {
-                    state
-                } else {
+                if loses_face_attachment(state, direction, neighbor) {
                     self.air
+                } else {
+                    state
                 }
             }
         }

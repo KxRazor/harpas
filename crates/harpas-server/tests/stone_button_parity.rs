@@ -4,9 +4,9 @@
 mod gameplay;
 mod reference;
 
-use std::io::Write;
 use std::path::Path;
 use std::time::{Duration, Instant};
+use std::{fmt::Write as _, io::Write as _};
 
 use gameplay::{Client, flat_survival_servers, play_packet, start_flat_vanilla, stop};
 use harpas_anvil::{dimension_dir, read_chunk, write_chunks};
@@ -139,58 +139,50 @@ fn stone_button_pulse_matches_vanilla() {
             world = load_at_button(&harpas);
         }
         let powered = elapsed < 20;
-        let lit = elapsed < 24;
+        let lit = if elapsed < 24 { "true" } else { "false" };
         let power = if powered { "15" } else { "0" };
+        let powered = if powered { "true" } else { "false" };
         let marker = format!("button-and-lamps-match-{elapsed}");
-        command(
-            &mut server,
-            &format!(
-                "execute if block 7 -59 7 stone_button[powered={powered}] \
-                 if block 8 -59 7 redstone_lamp[lit={lit}] \
-                 if block 8 -60 7 redstone_lamp[lit={lit}] \
-                 if block 6 -59 7 redstone_wire[power={power}] run say {marker}\nsay checked-{elapsed}"
-            ),
-        );
-        assert_eq!(
-            server.wait_for_any(&[&marker, &format!("checked-{elapsed}")]),
-            0
-        );
-        for (x, y, name, props) in [
+        let mut compare = String::from("execute");
+        let expected: [(_, _, _, &[(&str, &str)]); 4] = [
             (
                 7,
                 -59,
                 "minecraft:stone_button",
-                vec![
-                    ("face", "floor"),
-                    ("facing", "south"),
-                    ("powered", if powered { "true" } else { "false" }),
-                ],
+                &[("face", "floor"), ("facing", "south"), ("powered", powered)],
             ),
-            (
-                8,
-                -59,
-                "minecraft:redstone_lamp",
-                vec![("lit", if lit { "true" } else { "false" })],
-            ),
-            (
-                8,
-                -60,
-                "minecraft:redstone_lamp",
-                vec![("lit", if lit { "true" } else { "false" })],
-            ),
+            (8, -59, "minecraft:redstone_lamp", &[("lit", lit)]),
+            (8, -60, "minecraft:redstone_lamp", &[("lit", lit)]),
             (
                 6,
                 -59,
                 "minecraft:redstone_wire",
-                vec![("east", "side"), ("west", "side"), ("power", power)],
+                &[("east", "side"), ("west", "side"), ("power", power)],
             ),
-        ] {
+        ];
+        for (x, y, name, props) in expected {
+            let properties = props
+                .iter()
+                .map(|(key, value)| format!("{key}={value}"))
+                .collect::<Vec<_>>()
+                .join(",");
+            write!(compare, " if block {x} {y} 7 {name}[{properties}]").unwrap();
             assert_eq!(
                 world.block_state(BlockPos { x, y, z: 7 }),
-                block_states().state(name, props).map(|state| state.0),
+                block_states()
+                    .state(name, props.iter().copied())
+                    .map(|state| state.0),
                 "state of {name} at {elapsed} ticks",
             );
         }
+        let checked = format!("checked-{elapsed}");
+        write!(compare, " run say {marker}\nsay {checked}").unwrap();
+        command(&mut server, &compare);
+        assert_eq!(
+            server.wait_for_any(&[&marker, &checked]),
+            0,
+            "vanilla at tick {elapsed}"
+        );
         if elapsed < 24 {
             step(&mut server);
             world.tick_scheduled();

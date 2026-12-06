@@ -1,4 +1,4 @@
-//! Compare a stone pressure plate with vanilla and resume its saved recheck in Harpas.
+//! Compare pressure plates with vanilla and resume their saved rechecks in Harpas.
 
 mod circuit;
 #[allow(dead_code)]
@@ -33,66 +33,77 @@ fn matches_vanilla(server: &mut Server, conditions: &str) -> bool {
 #[test]
 #[ignore = "needs Mojang's server: docs/parity.md#locally"]
 fn stone_pressure_plate_matches_vanilla() {
+    pressure_plate_matches_vanilla("stone_pressure_plate");
+}
+
+#[test]
+#[ignore = "needs Mojang's server: docs/parity.md#locally"]
+fn wooden_pressure_plate_matches_vanilla() {
+    pressure_plate_matches_vanilla("oak_pressure_plate");
+}
+
+fn pressure_plate_matches_vanilla(plate: &str) {
     let Reference { jar, eula } = Reference::required();
-    let folder = Folder::new("stone-pressure-plate");
+    let folder = Folder::new(plate);
     let vanilla = folder.0.join("vanilla");
     let harpas = folder.0.join("harpas");
     flat_survival_servers(&vanilla, &harpas, &eula, "normal");
     let mut server = start_flat_vanilla(&jar, &vanilla, false);
     command(
         &mut server,
-        "forceload add 7 7\n\
-         setblock 7 -60 7 stone\n\
-         setblock 7 -59 7 stone_pressure_plate\n\
-         setblock 6 -60 7 stone\n\
-         setblock 6 -59 7 redstone_wire\n\
-         setblock 8 -59 7 redstone_lamp\n\
-         setblock 8 -60 7 redstone_lamp",
+        &format!(
+            "forceload add 7 7\n\
+             setblock 7 -60 7 stone\n\
+             setblock 7 -59 7 {plate}\n\
+             setblock 6 -60 7 stone\n\
+             setblock 6 -59 7 redstone_wire\n\
+             setblock 8 -59 7 redstone_lamp\n\
+             setblock 8 -60 7 redstone_lamp"
+        ),
     );
     freeze_ticks(&mut server);
-    command(
-        &mut server,
-        r#"summon item 7.5 -59 7.5 {Item:{id:"minecraft:stone",count:1},PickupDelay:32767s}"#,
-    );
-    for _ in 0..3 {
-        step_tick(&mut server);
-        assert!(matches_vanilla(
-            &mut server,
-            "if block 7 -59 7 stone_pressure_plate[powered=false]"
-        ));
-    }
-    command(
-        &mut server,
-        "summon pig 7.5 -58 7.5 {Tags:[plate_test_pig]}",
-    );
-    let mut activated = false;
-    for _ in 0..12 {
-        step_tick(&mut server);
-        if matches_vanilla(
-            &mut server,
-            "if block 7 -59 7 stone_pressure_plate[powered=true]",
-        ) {
-            activated = true;
-            break;
+    let stone = plate == "stone_pressure_plate";
+    let item = r#"summon item 7.5 -59 7.5 {Tags:[plate_test_item],Item:{id:"minecraft:stone",count:1},PickupDelay:32767s}"#;
+    command(&mut server, item);
+    if stone {
+        for _ in 0..3 {
+            step_tick(&mut server);
+            assert!(matches_vanilla(
+                &mut server,
+                "if block 7 -59 7 stone_pressure_plate[powered=false]"
+            ));
         }
+        command(
+            &mut server,
+            "summon pig 7.5 -58 7.5 {Tags:[plate_test_pig]}",
+        );
     }
-    assert!(activated, "the falling pig should press the plate");
-
-    command(
-        &mut server,
-        "data merge entity @e[tag=plate_test_pig,limit=1] {NoAI:1b}",
+    let powered = format!("if block 7 -59 7 {plate}[powered=true]");
+    assert!(
+        (0..12).any(|_| {
+            step_tick(&mut server);
+            matches_vanilla(&mut server, &powered)
+        }),
+        "the entity should press {plate}"
     );
+
+    let occupant = if stone {
+        command(
+            &mut server,
+            "data merge entity @e[tag=plate_test_pig,limit=1] {NoAI:1b}",
+        );
+        "plate_test_pig"
+    } else {
+        "plate_test_item"
+    };
     // Stay beyond the first recheck, then leave with the second recheck pending.
     for _ in 0..25 {
         step_tick(&mut server);
-        assert!(matches_vanilla(
-            &mut server,
-            "if block 7 -59 7 stone_pressure_plate[powered=true]"
-        ));
+        assert!(matches_vanilla(&mut server, &powered));
     }
     command(
         &mut server,
-        "tp @e[tag=plate_test_pig,limit=1] 7.5 -59 10.5\nsave-all flush",
+        &format!("tp @e[tag={occupant},limit=1] 7.5 -59 10.5\nsave-all flush"),
     );
     server.wait_for("Saved the game");
     let chunk = read_chunk(
@@ -110,7 +121,7 @@ fn stone_pressure_plate_matches_vanilla() {
     };
     assert_eq!(
         tick.get("i"),
-        Some(&Nbt::String("minecraft:stone_pressure_plate".into()))
+        Some(&Nbt::String(format!("minecraft:{plate}")))
     );
     assert_eq!(tick.get("t"), Some(&Nbt::Int(15)));
     let region = dimension_dir(&harpas, "minecraft:overworld").join("region");
@@ -132,7 +143,7 @@ fn stone_pressure_plate_matches_vanilla() {
         let power = if elapsed < 15 { "15" } else { "0" };
         let mut conditions = String::new();
         for (x, y, name, property, value) in [
-            (7, -59, "stone_pressure_plate", "powered", powered),
+            (7, -59, plate, "powered", powered),
             (6, -59, "redstone_wire", "power", power),
             (8, -59, "redstone_lamp", "lit", lit),
             (8, -60, "redstone_lamp", "lit", lit),

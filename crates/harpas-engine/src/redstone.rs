@@ -84,20 +84,47 @@ pub(crate) fn tick_id(id: &str) -> Option<&'static str> {
         REPEATER | "repeater" => Some(REPEATER),
         COMPARATOR | "comparator" => Some(COMPARATOR),
         STONE_BUTTON | "stone_button" => Some(STONE_BUTTON),
-        STONE_PRESSURE_PLATE | "stone_pressure_plate" => Some(STONE_PRESSURE_PLATE),
-        _ => None,
+        _ => pressure_plate_id(id),
     }
 }
 
+/// The stone plate and the members of vanilla 26.1's wooden_pressure_plates tag.
+pub(crate) fn pressure_plate_id(name: &str) -> Option<&'static str> {
+    if !name.ends_with("_pressure_plate") {
+        return None;
+    }
+    let name = name.strip_prefix("minecraft:").unwrap_or(name);
+    [
+        STONE_PRESSURE_PLATE,
+        "minecraft:oak_pressure_plate",
+        "minecraft:spruce_pressure_plate",
+        "minecraft:birch_pressure_plate",
+        "minecraft:jungle_pressure_plate",
+        "minecraft:acacia_pressure_plate",
+        "minecraft:cherry_pressure_plate",
+        "minecraft:dark_oak_pressure_plate",
+        "minecraft:pale_oak_pressure_plate",
+        "minecraft:mangrove_pressure_plate",
+        "minecraft:bamboo_pressure_plate",
+        "minecraft:crimson_pressure_plate",
+        "minecraft:warped_pressure_plate",
+    ]
+    .into_iter()
+    .find(|id| id.strip_prefix("minecraft:") == Some(name))
+}
+
 pub(crate) fn powered_switch(state: u32) -> bool {
-    matches!(
-        block_states().name(state),
-        Some(LEVER | STONE_BUTTON | STONE_PRESSURE_PLATE)
-    ) && property(state, "powered") == Some("true")
+    let name = block_states().name(state);
+    (matches!(name, Some(LEVER | STONE_BUTTON)) || name.and_then(pressure_plate_id).is_some())
+        && property(state, "powered") == Some("true")
 }
 
 fn switch_support(state: u32) -> Option<Direction> {
-    if block_states().name(state) == Some(STONE_PRESSURE_PLATE) {
+    if block_states()
+        .name(state)
+        .and_then(pressure_plate_id)
+        .is_some()
+    {
         Some(Direction::Down)
     } else {
         face_attachment_direction(state).map(Direction::opposite)
@@ -199,24 +226,20 @@ impl World {
         }
     }
 
-    pub(crate) fn touch_pressure_plates(&mut self, bounds: Aabb) {
+    pub(crate) fn touch_pressure_plates(&mut self, bounds: Aabb, is_item: bool) {
         let [min, max] = bounds.map(|corner| corner.map(|p| p.floor() as i32));
         for x in min[0]..=max[0] {
             for z in min[2]..=max[2] {
                 for y in min[1]..=max[1] {
                     let pos = BlockPos { x, y, z };
                     if let Some(state) = self.block_state(pos)
-                        && block_states().name(state) == Some(STONE_PRESSURE_PLATE)
-                        && !powered_switch(state)
+                        && let Some(plate) = block_states().name(state).and_then(pressure_plate_id)
+                        && (!is_item || plate != STONE_PRESSURE_PLATE)
+                        && property(state, "powered") == Some("false")
                         && plate_detects(pos, bounds)
                         && self.set_switch_power(pos, state, true)
                     {
-                        self.schedule_redstone(
-                            STONE_PRESSURE_PLATE,
-                            pos,
-                            PRESSURE_PLATE_RECHECK,
-                            NORMAL,
-                        );
+                        self.schedule_redstone(plate, pos, PRESSURE_PLATE_RECHECK, NORMAL);
                     }
                 }
             }
@@ -227,6 +250,7 @@ impl World {
         &mut self,
         pos: BlockPos,
         state: u32,
+        plate: &'static str,
         players: &[PlayerState],
     ) {
         if !powered_switch(state) {
@@ -235,10 +259,13 @@ impl World {
         let occupied = players
             .iter()
             .filter_map(PlayerState::pressure_plate_bounds)
-            .chain(self.entities.animal_boxes())
+            .chain(
+                self.entities
+                    .pressure_plate_boxes(plate != STONE_PRESSURE_PLATE),
+            )
             .any(|bounds| plate_detects(pos, bounds));
         if occupied {
-            self.schedule_redstone(STONE_PRESSURE_PLATE, pos, PRESSURE_PLATE_RECHECK, NORMAL);
+            self.schedule_redstone(plate, pos, PRESSURE_PLATE_RECHECK, NORMAL);
         } else {
             self.set_switch_power(pos, state, false);
         }
@@ -249,7 +276,11 @@ impl World {
             state,
             &[("powered", if powered { "true" } else { "false" })],
         );
-        let flags = if block_states().name(state) == Some(STONE_PRESSURE_PLATE) {
+        let flags = if block_states()
+            .name(state)
+            .and_then(pressure_plate_id)
+            .is_some()
+        {
             UPDATE_CLIENTS
         } else {
             UPDATE_ALL
@@ -293,6 +324,7 @@ impl World {
                 };
             };
             let behavior = block_behavior();
+            let name = block_states().name(neighbor_state);
             if clear_top && supports_wire(neighbor_state) && wire_at(step(neighbor, Direction::Up))
             {
                 if behavior.is_face_sturdy(neighbor_state, face.opposite()) {
@@ -301,20 +333,15 @@ impl World {
                     "side"
                 }
             } else if matches!(
-                block_states().name(neighbor_state),
-                Some(
-                    WIRE | LEVER
-                        | STONE_BUTTON
-                        | STONE_PRESSURE_PLATE
-                        | TORCH
-                        | WALL_TORCH
-                        | REDSTONE_BLOCK
-                )
-            ) || (is_diode(block_states().name(neighbor_state)) && {
-                let facing = diode_input_direction(neighbor_state);
-                facing == direction || facing == direction.opposite()
-            }) || (!behavior.is_redstone_conductor(neighbor_state)
-                && wire_at(step(neighbor, Direction::Down)))
+                name,
+                Some(WIRE | LEVER | STONE_BUTTON | TORCH | WALL_TORCH | REDSTONE_BLOCK)
+            ) || name.and_then(pressure_plate_id).is_some()
+                || (is_diode(name) && {
+                    let facing = diode_input_direction(neighbor_state);
+                    facing == direction || facing == direction.opposite()
+                })
+                || (!behavior.is_redstone_conductor(neighbor_state)
+                    && wire_at(step(neighbor, Direction::Down)))
             {
                 "side"
             } else {

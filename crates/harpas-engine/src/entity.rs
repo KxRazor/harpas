@@ -373,10 +373,17 @@ impl Entities {
         })
     }
 
-    pub(crate) fn animal_boxes(&self) -> impl Iterator<Item = Aabb> + '_ {
-        self.order.iter().filter_map(|&handle| {
+    pub(crate) fn pressure_plate_boxes(
+        &self,
+        include_items: bool,
+    ) -> impl Iterator<Item = Aabb> + '_ {
+        self.order.iter().filter_map(move |&handle| {
             let i = self.slot(handle);
-            matches!(self.kind[i], Some(Kind::Animal(_))).then(|| self.animal_box(i))
+            match &self.kind[i] {
+                Some(Kind::Animal(_)) => Some(self.animal_box(i)),
+                Some(Kind::Item(_)) if include_items => Some(self.item_box(i)),
+                _ => None,
+            }
         })
     }
 
@@ -868,6 +875,7 @@ impl World {
         }
         let old = self.entities.old_position[i];
         let now = self.entities.position[i];
+        self.touch_pressure_plates(self.entities.item_box(i), true);
         let from = ChunkPos::at(old[0], old[2]);
         let to = ChunkPos::at(now[0], now[2]);
         if from != to {
@@ -1107,7 +1115,7 @@ impl World {
             .iter()
             .filter_map(PlayerState::pressure_plate_bounds)
         {
-            self.touch_pressure_plates(bounds);
+            self.touch_pressure_plates(bounds, false);
         }
         let order = self.entities.order.clone();
         let mut chunks = ItemChunks::new();
@@ -1146,7 +1154,7 @@ impl World {
                         }
                     }
                     let changed = self.tick_animal(i, players);
-                    self.touch_pressure_plates(self.entities.animal_box(i));
+                    self.touch_pressure_plates(self.entities.animal_box(i), false);
                     changed
                 }
             };

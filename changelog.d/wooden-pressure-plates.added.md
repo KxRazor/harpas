@@ -1,0 +1,1 @@
+- Wooden pressure plates detect players, supported mobs and dropped items, and keep their pending occupancy checks across chunk reloads.

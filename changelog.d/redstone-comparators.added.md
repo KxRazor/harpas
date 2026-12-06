@@ -1,0 +1,1 @@
+- Redstone comparators compare or subtract side power, read simple chest fullness and save their output with the chunk.

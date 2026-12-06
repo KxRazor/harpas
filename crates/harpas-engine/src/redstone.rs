@@ -1,13 +1,16 @@
-//! Redstone signal sources, dust and the scheduled ticks of torches, repeaters and lamps.
+//! Redstone signal sources, dust and the scheduled ticks of torches, diodes and lamps.
 
 use std::collections::VecDeque;
 
 use harpas_core::block::block_states;
 use harpas_core::block_behavior::{Face, block_behavior};
+use harpas_core::nbt::{Compound, Nbt};
 use harpas_worldgen::java_hash::sort_small_block_positions;
 use harpas_worldgen::shape_update::{Direction, supports_torch};
 
 use crate::block::{BlockPos, MAX_Y, MIN_Y};
+use crate::chest::CHEST;
+use crate::container_storage::new_tag;
 use crate::neighbor::{
     LevelEvent, UPDATE_ALL, UPDATE_CLIENTS, UPDATE_KNOWN_SHAPE, UPDATE_LIMIT, step,
 };
@@ -20,7 +23,8 @@ pub(crate) const WIRE: &str = "minecraft:redstone_wire";
 pub(crate) const TORCH: &str = "minecraft:redstone_torch";
 pub(crate) const WALL_TORCH: &str = "minecraft:redstone_wall_torch";
 pub(crate) const REPEATER: &str = "minecraft:repeater";
-const COMPARATOR: &str = "minecraft:comparator";
+pub(crate) const COMPARATOR: &str = "minecraft:comparator";
+pub(crate) const REDSTONE_BLOCK: &str = "minecraft:redstone_block";
 const REPEATER_DELAYS: [&str; 4] = ["1", "2", "3", "4"];
 const NORMAL: i32 = 0;
 const HIGH: i32 = -1;
@@ -72,6 +76,7 @@ pub(crate) fn tick_id(id: &str) -> Option<&'static str> {
         TORCH | "redstone_torch" => Some(TORCH),
         WALL_TORCH | "redstone_wall_torch" => Some(WALL_TORCH),
         REPEATER | "repeater" => Some(REPEATER),
+        COMPARATOR | "comparator" => Some(COMPARATOR),
         _ => None,
     }
 }
@@ -115,6 +120,10 @@ pub(crate) fn diode_input_direction(state: u32) -> Direction {
         .expect("a redstone diode has a facing")
 }
 
+pub(crate) fn is_diode(name: Option<&str>) -> bool {
+    matches!(name, Some(REPEATER | COMPARATOR))
+}
+
 fn repeater_outputs(state: u32, to: Direction) -> bool {
     block_states().name(state) == Some(REPEATER)
         && property(state, "powered") == Some("true")
@@ -143,6 +152,13 @@ fn wire_power(state: u32) -> usize {
 fn with_connections(state: u32, connections: [&str; 4]) -> u32 {
     let arms: [_; 4] = std::array::from_fn(|i| (HORIZONTAL[i].0.name(), connections[i]));
     with(state, &arms)
+}
+
+fn saved_comparator_output(tag: Option<&Compound>) -> usize {
+    match tag.and_then(|tag| tag.get("OutputSignal")) {
+        Some(Nbt::Int(value)) => (*value).clamp(0, 15) as usize,
+        _ => 0,
+    }
 }
 
 impl World {
@@ -199,8 +215,8 @@ impl World {
                 }
             } else if matches!(
                 block_states().name(neighbor_state),
-                Some(WIRE | LEVER | TORCH | WALL_TORCH)
-            ) || (block_states().name(neighbor_state) == Some(REPEATER) && {
+                Some(WIRE | LEVER | TORCH | WALL_TORCH | REDSTONE_BLOCK)
+            ) || (is_diode(block_states().name(neighbor_state)) && {
                 let facing = diode_input_direction(neighbor_state);
                 facing == direction || facing == direction.opposite()
             }) || (!behavior.is_redstone_conductor(neighbor_state)
@@ -269,8 +285,11 @@ impl World {
     /// `DefaultRedstoneWireEvaluator`: dust does not count as a block source, even through a conductor.
     pub(crate) fn update_wire_power(&mut self, pos: BlockPos, state: u32) -> bool {
         // shortcut: unread neighbors supply no power, reconcile their borders on load until redstone can request chunks.
-        let power = if self.has_signal(pos, false) == Some(true) {
-            15
+        let source = self
+            .signal_strength(pos, Direction::ALL, false)
+            .unwrap_or(0);
+        let power = if source == 15 {
+            source
         } else {
             let clear_top = self.wire_has_clear_top(pos);
             HORIZONTAL
@@ -292,6 +311,7 @@ impl World {
                 .max()
                 .unwrap_or(0)
                 .saturating_sub(1)
+                .max(source)
         };
         if power != wire_power(state)
             && self.set_block(
@@ -321,16 +341,29 @@ impl World {
         }
     }
 
-    fn wire_outputs(&self, source: BlockPos, state: u32, to: Direction) -> bool {
-        wire_power(state) != 0
-            && match to {
-                Direction::Down => true,
-                Direction::Up => false,
-                horizontal => HORIZONTAL
-                    .into_iter()
-                    .zip(self.wire_connections(source, state, false))
-                    .any(|((direction, _), side)| direction == horizontal && side != "none"),
-            }
+    fn wire_signal(
+        &self,
+        source: BlockPos,
+        state: u32,
+        to: Direction,
+        include_wire: bool,
+    ) -> usize {
+        if !include_wire {
+            return 0;
+        }
+        let power = wire_power(state);
+        if power == 0 {
+            return 0;
+        }
+        match to {
+            Direction::Down => power,
+            Direction::Up => 0,
+            horizontal => HORIZONTAL
+                .into_iter()
+                .zip(self.wire_connections(source, state, false))
+                .find(|((direction, _), _)| *direction == horizontal)
+                .map_or(0, |(_, side)| if side == "none" { 0 } else { power }),
+        }
     }
 
     pub(crate) fn reconcile_redstone_edges(&mut self, pos: ChunkPos) {
@@ -374,7 +407,7 @@ impl World {
         let reacts_to_signal = |state| {
             matches!(
                 block_states().name(state),
-                Some(WIRE | LAMP | TORCH | WALL_TORCH | REPEATER)
+                Some(WIRE | LAMP | TORCH | WALL_TORCH | REPEATER | COMPARATOR)
             )
         };
         let mut positions = Vec::new();
@@ -423,6 +456,7 @@ impl World {
                     }
                 }
                 Some(LAMP) => self.update_lamp(pos, state),
+                Some(COMPARATOR) => self.comparator_neighbor_changed(pos, state),
                 Some(REPEATER) => {
                     let new = self.repeater_shape(pos, state);
                     self.set_block(pos, new, UPDATE_CLIENTS, UPDATE_LIMIT);
@@ -459,36 +493,103 @@ impl World {
         directions: impl IntoIterator<Item = Direction>,
         include_wire: bool,
     ) -> Option<bool> {
+        self.signal_strength(pos, directions, include_wire)
+            .map(|strength| strength != 0)
+    }
+
+    fn signal_strength(
+        &self,
+        pos: BlockPos,
+        directions: impl IntoIterator<Item = Direction>,
+        include_wire: bool,
+    ) -> Option<usize> {
         let mut waiting_on_chunk = false;
         let mut block_at = |pos: BlockPos| {
             let state = self.block_state(pos);
-            waiting_on_chunk |= state.is_none()
-                && (MIN_Y..=MAX_Y).contains(&pos.y)
-                && !matches!(self.chunk(pos.chunk()), Some(ChunkState::Missing));
+            waiting_on_chunk |= state.is_none() && self.signal_chunk_pending(pos);
             state
         };
-        let powered = directions.into_iter().any(|direction| {
+        let mut power = 0;
+        for direction in directions {
             let neighbor = step(pos, direction);
-            block_at(neighbor).is_some_and(|state| {
-                powered_lever(state)
-                    || torch_outputs(state, direction.opposite())
-                    || repeater_outputs(state, direction.opposite())
-                    || (include_wire && self.wire_outputs(neighbor, state, direction.opposite()))
-                    || (block_behavior().is_redstone_conductor(state)
-                        && Direction::ALL.into_iter().any(|side| {
-                            let source = step(neighbor, side);
-                            block_at(source).is_some_and(|state| {
-                                (powered_lever(state) && connected_direction(state) == Some(side))
-                                    || repeater_outputs(state, side.opposite())
-                                    || (side == Direction::Down
-                                        && torch_outputs(state, Direction::Up))
-                                    || (include_wire
-                                        && self.wire_outputs(source, state, side.opposite()))
-                            })
-                        }))
-            })
-        });
-        (powered || !waiting_on_chunk).then_some(powered)
+            let Some(state) = block_at(neighbor) else {
+                continue;
+            };
+            let to = direction.opposite();
+            let weak = if powered_lever(state)
+                || torch_outputs(state, to)
+                || block_states().name(state) == Some(REDSTONE_BLOCK)
+            {
+                15
+            } else {
+                self.diode_signal(neighbor, state, to).max(self.wire_signal(
+                    neighbor,
+                    state,
+                    to,
+                    include_wire,
+                ))
+            };
+            power = power.max(weak);
+            if power < 15 && block_behavior().is_redstone_conductor(state) {
+                for side in Direction::ALL {
+                    let source = step(neighbor, side);
+                    if let Some(state) = block_at(source) {
+                        power = power.max(self.direct_signal(
+                            source,
+                            state,
+                            side.opposite(),
+                            include_wire,
+                        ));
+                    }
+                    if power == 15 {
+                        break;
+                    }
+                }
+            }
+            if power == 15 {
+                break;
+            }
+        }
+        (power != 0 || !waiting_on_chunk).then_some(power)
+    }
+
+    fn signal_chunk_pending(&self, pos: BlockPos) -> bool {
+        (MIN_Y..=MAX_Y).contains(&pos.y)
+            && !matches!(self.chunk(pos.chunk()), Some(ChunkState::Missing))
+    }
+
+    fn direct_signal(
+        &self,
+        source: BlockPos,
+        state: u32,
+        to: Direction,
+        include_wire: bool,
+    ) -> usize {
+        if (powered_lever(state) && connected_direction(state) == Some(to.opposite()))
+            || (to == Direction::Up && torch_outputs(state, to))
+        {
+            15
+        } else {
+            self.diode_signal(source, state, to).max(self.wire_signal(
+                source,
+                state,
+                to,
+                include_wire,
+            ))
+        }
+    }
+
+    fn diode_signal(&self, pos: BlockPos, state: u32, to: Direction) -> usize {
+        if repeater_outputs(state, to) {
+            15
+        } else if block_states().name(state) == Some(COMPARATOR)
+            && property(state, "powered") == Some("true")
+            && diode_input_direction(state).opposite() == to
+        {
+            self.comparator_output(pos)
+        } else {
+            0
+        }
     }
 
     pub(crate) fn update_lamp(&mut self, pos: BlockPos, state: u32) {
@@ -592,7 +693,7 @@ impl World {
         with(state, &[("locked", if locked { "true" } else { "false" })])
     }
 
-    pub(crate) fn repeater_shape_changed(
+    pub(crate) fn diode_shape_changed(
         &self,
         pos: BlockPos,
         state: u32,
@@ -602,7 +703,10 @@ impl World {
         let input = diode_input_direction(state);
         if direction == Direction::Down && !block_behavior().is_top_rigid(neighbor) {
             crate::block::removed(state)
-        } else if direction != input && direction != input.opposite() {
+        } else if block_states().name(state) == Some(REPEATER)
+            && direction != input
+            && direction != input.opposite()
+        {
             self.repeater_shape(pos, state)
         } else {
             state
@@ -612,8 +716,9 @@ impl World {
     fn repeater_locked(&self, pos: BlockPos, state: u32) -> bool {
         let side = diode_input_direction(state).clockwise();
         [side, side.opposite()].into_iter().any(|direction| {
-            self.block_state(step(pos, direction))
-                .is_some_and(|state| repeater_outputs(state, direction.opposite()))
+            self.block_state(step(pos, direction)).is_some_and(|state| {
+                self.diode_signal(step(pos, direction), state, direction.opposite()) != 0
+            })
         })
     }
 
@@ -635,31 +740,33 @@ impl World {
         }
     }
 
-    pub(crate) fn repeater_neighbor_changed(&mut self, pos: BlockPos, state: u32) {
-        if !self
+    fn check_diode_support(&mut self, pos: BlockPos, state: u32) -> bool {
+        if self
             .block_state(step(pos, Direction::Down))
             .is_some_and(|below| block_behavior().is_top_rigid(below))
         {
-            self.drop_resources(state, pos, &crate::inventory::ItemStack::empty());
-            self.set_block(pos, crate::block::removed(state), UPDATE_ALL, UPDATE_LIMIT);
-            for direction in Direction::ALL {
-                self.notify_neighbors(step(pos, direction), None);
-            }
+            return true;
+        }
+        self.drop_resources(state, pos, &crate::inventory::ItemStack::empty());
+        self.set_block(pos, crate::block::removed(state), UPDATE_ALL, UPDATE_LIMIT);
+        for direction in Direction::ALL {
+            self.notify_neighbors(step(pos, direction), None);
+        }
+        false
+    }
+
+    pub(crate) fn repeater_neighbor_changed(&mut self, pos: BlockPos, state: u32) {
+        if !self.check_diode_support(pos, state) {
             return;
         }
         let powered = property(state, "powered") == Some("true");
         if self.repeater_locked(pos, state)
-            || self.due_repeaters.contains(&pos)
+            || self.due_diodes.contains(&(pos, REPEATER))
             || self.repeater_input(pos, state) != Some(!powered)
         {
             return;
         }
-        let output = diode_input_direction(state).opposite();
-        let feeds_diode = self.block_state(step(pos, output)).is_some_and(|next| {
-            matches!(block_states().name(next), Some(REPEATER | COMPARATOR))
-                && diode_input_direction(next) != output
-        });
-        let priority = if feeds_diode {
+        let priority = if self.feeds_diode(pos, state) {
             EXTREMELY_HIGH
         } else if powered {
             VERY_HIGH
@@ -690,6 +797,138 @@ impl World {
             // Once a turn-on is scheduled, it emits a pulse even if the input fell before that tick.
             let delay = (repeater_delay(state) * 2) as i32;
             self.schedule_redstone(REPEATER, pos, delay, VERY_HIGH);
+        }
+    }
+
+    fn feeds_diode(&self, pos: BlockPos, state: u32) -> bool {
+        let output = diode_input_direction(state).opposite();
+        self.block_state(step(pos, output)).is_some_and(|next| {
+            is_diode(block_states().name(next)) && diode_input_direction(next) != output
+        })
+    }
+
+    fn comparator_output(&self, pos: BlockPos) -> usize {
+        saved_comparator_output(self.container_tag(pos, COMPARATOR).ok().flatten())
+    }
+
+    fn comparator_input(&self, pos: BlockPos, state: u32) -> Option<usize> {
+        let direction = diode_input_direction(state);
+        let rear = step(pos, direction);
+        let Some(input) = self.block_state(rear) else {
+            return (!self.signal_chunk_pending(rear)).then_some(0);
+        };
+        if block_states().name(input) == Some(CHEST) {
+            return Some(self.simple_chest_signal(rear, input));
+        }
+        let strength = self
+            .signal_strength(pos, [direction], true)?
+            .max(wire_power(input));
+        if strength < 15 && block_behavior().is_redstone_conductor(input) {
+            let beyond = step(rear, direction);
+            match self.block_state(beyond) {
+                Some(chest) if block_states().name(chest) == Some(CHEST) => {
+                    return Some(self.simple_chest_signal(beyond, chest));
+                }
+                None if self.signal_chunk_pending(beyond) => return None,
+                _ => {}
+            }
+        }
+        Some(strength)
+    }
+
+    fn comparator_target(&self, pos: BlockPos, state: u32) -> Option<usize> {
+        let rear = self.comparator_input(pos, state)?;
+        if rear == 0 {
+            return Some(0);
+        }
+        let side = diode_input_direction(state).clockwise();
+        let mut lateral = 0;
+        for direction in [side, side.opposite()] {
+            let source = step(pos, direction);
+            if let Some(state) = self.block_state(source) {
+                let strength = if block_states().name(state) == Some(REDSTONE_BLOCK) {
+                    15
+                } else {
+                    self.direct_signal(source, state, direction.opposite(), false)
+                        .max(wire_power(state))
+                };
+                lateral = lateral.max(strength);
+            } else if self.signal_chunk_pending(source) {
+                return None;
+            }
+        }
+        Some(if property(state, "mode") == Some("subtract") {
+            rear.saturating_sub(lateral)
+        } else if rear >= lateral {
+            rear
+        } else {
+            0
+        })
+    }
+
+    pub(crate) fn comparator_placed_by_player(&mut self, pos: BlockPos, state: u32) {
+        if self
+            .comparator_target(pos, state)
+            .is_some_and(|power| power != 0)
+        {
+            self.schedule_redstone(COMPARATOR, pos, 1, NORMAL);
+        }
+    }
+
+    pub(crate) fn comparator_neighbor_changed(&mut self, pos: BlockPos, state: u32) {
+        if !self.check_diode_support(pos, state) || self.due_diodes.contains(&(pos, COMPARATOR)) {
+            return;
+        }
+        if let Some(power) = self.comparator_target(pos, state)
+            && (power != self.comparator_output(pos)
+                || (power != 0) != (property(state, "powered") == Some("true")))
+        {
+            let priority = if self.feeds_diode(pos, state) {
+                HIGH
+            } else {
+                NORMAL
+            };
+            self.schedule_redstone(COMPARATOR, pos, 2, priority);
+        }
+    }
+
+    pub(crate) fn toggle_comparator_mode(&mut self, pos: BlockPos, state: u32) {
+        let mode = if property(state, "mode") == Some("subtract") {
+            "compare"
+        } else {
+            "subtract"
+        };
+        let state = with(state, &[("mode", mode)]);
+        if self.set_block(pos, state, UPDATE_CLIENTS, UPDATE_LIMIT) {
+            self.tick_comparator(pos, state);
+        }
+    }
+
+    pub(crate) fn tick_comparator(&mut self, pos: BlockPos, state: u32) {
+        let Some(power) = self.comparator_target(pos, state) else {
+            self.schedule_redstone(COMPARATOR, pos, 1, NORMAL);
+            return;
+        };
+        let Ok(tag) = self.container_tag(pos, COMPARATOR) else {
+            return;
+        };
+        let old_power = saved_comparator_output(tag);
+        if power != old_power || tag.is_none() {
+            let mut tag = tag.cloned().unwrap_or_else(|| new_tag(pos, COMPARATOR));
+            tag.insert("OutputSignal", power as i32);
+            self.store_container_tag(pos, tag);
+        }
+        if power != old_power || property(state, "mode") == Some("compare") {
+            let powered = if power == 0 { "false" } else { "true" };
+            if property(state, "powered") != Some(powered) {
+                self.set_block(
+                    pos,
+                    with(state, &[("powered", powered)]),
+                    UPDATE_CLIENTS,
+                    UPDATE_LIMIT,
+                );
+            }
+            self.update_diode_output(pos, state);
         }
     }
 }

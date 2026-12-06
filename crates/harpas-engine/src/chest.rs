@@ -153,7 +153,7 @@ struct ChestLoot {
 }
 
 impl ChestLoot {
-    fn finish<T>(self, world: &mut World, result: io::Result<T>) -> io::Result<T> {
+    fn finish<T>(mut self, world: &mut World, result: io::Result<T>) -> io::Result<T> {
         if let Some(chest) = self.search {
             world.maps.prepare(chest)?;
         }
@@ -161,15 +161,16 @@ impl ChestLoot {
         if let Some(first) = self.first_map_id {
             world.maps.publish(first, self.new_maps)?;
         }
-        for (pos, tag) in self.tags {
-            world.store_container_tag(pos, tag);
-        }
+        world.store_chest_tags(&mut self.tags);
         world.random_sequences.extend(self.sequences);
         if let Some(random) = self.world_random {
             world.random = random;
         }
         for chest in self.maps {
             world.maps.consume(chest);
+        }
+        for (pos, _) in self.tags {
+            world.chest_signal_changed(pos);
         }
         Ok(result)
     }
@@ -229,6 +230,7 @@ impl World {
     pub(crate) fn save_chest(&mut self, pos: BlockPos, slots: &[ItemStack]) -> io::Result<()> {
         let tag = self.chest_with_items(pos, self.chest_tag(pos)?, slots)?;
         self.store_container_tag(pos, tag);
+        self.chest_signal_changed(pos);
         Ok(())
     }
 
@@ -248,6 +250,27 @@ impl World {
 
     pub(crate) fn chest_items(&self, pos: BlockPos) -> io::Result<[ItemStack; CHEST_SLOTS]> {
         read_chest_items(self.chest_tag(pos)?, self.block_item_codec())
+    }
+
+    pub(crate) fn simple_chest_signal(&self, pos: BlockPos, state: u32) -> usize {
+        if !properties(state).is_some_and(|(_, kind)| kind == "single")
+            || Chest::at(self, pos).is_some_and(|chest| chest.is_blocked(self))
+        {
+            return 0;
+        }
+        let Ok(slots) = self.chest_items(pos) else {
+            return 0;
+        };
+        let mut fullness = 0.0_f32;
+        for stack in slots.iter().filter(|stack| !stack.is_empty()) {
+            let limit = stack.max_stack_size().unwrap_or(64).min(64);
+            fullness += stack.count as f32 / limit as f32;
+        }
+        if fullness == 0.0 {
+            0
+        } else {
+            (fullness.min(CHEST_SLOTS as f32) / CHEST_SLOTS as f32 * 14.0).floor() as usize + 1
+        }
     }
 
     /// Removal reads the chest being destroyed, even if it has a lock, an obstructed lid or a paired half.
@@ -379,10 +402,17 @@ impl World {
                 ));
             }
         }
-        for (pos, tag) in tags {
-            self.store_container_tag(pos, tag);
+        self.store_chest_tags(&mut tags);
+        for (pos, _) in tags {
+            self.chest_signal_changed(pos);
         }
         Ok(())
+    }
+
+    fn store_chest_tags(&mut self, tags: &mut [(BlockPos, Compound)]) {
+        for (pos, tag) in tags {
+            self.store_container_tag(*pos, std::mem::take(tag));
+        }
     }
 }
 

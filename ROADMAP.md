@@ -450,6 +450,9 @@ as shown by the parity report.
   - [x] Redstone repeaters send power in one direction and cycle through four delays when clicked.
         Compare all four delays, short pulses, locking by another repeater, and pending ticks
         across a save and reload (`redstone_parity`).
+  - [x] Redstone comparators compare or subtract side power and can read a simple chest directly
+        or through one conducting block. Output strengths, two-tick updates and pending ticks
+        across a save and reload are compared with vanilla (`redstone_parity`).
 - [ ] Items and data components, inventories and containers, crafting and smelting, loot tables.
   - [x] The item registry, item stacks, and the player's inventory menu in Creative, with its changes sent to
         the client.

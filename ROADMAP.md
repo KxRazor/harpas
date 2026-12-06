@@ -456,6 +456,8 @@ as shown by the parity report.
   - [x] Stone buttons attach to floors, walls and ceilings. A click powers nearby dust and the
         support for 20 game ticks. Repeated clicks and the remaining delay across a save and reload
         are compared with vanilla (`stone_button_parity`).
+  - [x] Wooden buttons send a 30-game-tick pulse when clicked. Repeated clicks and the saved delay
+        are compared with vanilla (`stone_button_parity`). Activation by projectiles is pending.
   - [x] Stone pressure plates power redstone when a player or a supported mob stands on them.
         Pig activation, dropped items, the 20-tick occupancy check and the saved delay across a chunk reload
         are compared with vanilla (`pressure_plate_parity`).

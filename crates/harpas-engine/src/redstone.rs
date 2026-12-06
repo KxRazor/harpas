@@ -36,7 +36,6 @@ const NORMAL: i32 = 0;
 const HIGH: i32 = -1;
 const VERY_HIGH: i32 = -2;
 const EXTREMELY_HIGH: i32 = -3;
-const STONE_BUTTON_PULSE: i32 = 20;
 const PRESSURE_PLATE_RECHECK: i32 = 20;
 
 const HORIZONTAL: [(Direction, Face); 4] = [
@@ -85,9 +84,33 @@ pub(crate) fn tick_id(id: &str) -> Option<&'static str> {
         WALL_TORCH | "redstone_wall_torch" => Some(WALL_TORCH),
         REPEATER | "repeater" => Some(REPEATER),
         COMPARATOR | "comparator" => Some(COMPARATOR),
-        STONE_BUTTON | "stone_button" => Some(STONE_BUTTON),
-        _ => pressure_plate_id(id),
+        _ => button_id(id).or_else(|| pressure_plate_id(id)),
     }
+}
+
+/// Supported buttons, including every member of the wooden_buttons tag.
+pub(crate) fn button_id(name: &str) -> Option<&'static str> {
+    if !name.ends_with("_button") {
+        return None;
+    }
+    let name = name.strip_prefix("minecraft:").unwrap_or(name);
+    [
+        STONE_BUTTON,
+        "minecraft:oak_button",
+        "minecraft:spruce_button",
+        "minecraft:birch_button",
+        "minecraft:jungle_button",
+        "minecraft:acacia_button",
+        "minecraft:cherry_button",
+        "minecraft:dark_oak_button",
+        "minecraft:pale_oak_button",
+        "minecraft:mangrove_button",
+        "minecraft:bamboo_button",
+        "minecraft:crimson_button",
+        "minecraft:warped_button",
+    ]
+    .into_iter()
+    .find(|id| id.strip_prefix("minecraft:") == Some(name))
 }
 
 /// Supported pressure plates, including every member of the wooden_pressure_plates tag.
@@ -137,7 +160,7 @@ fn switch_power(state: u32) -> usize {
         property(state, "power")
             .and_then(|power| power.parse().ok())
             .unwrap_or(0)
-    } else if (matches!(name, LEVER | STONE_BUTTON) || pressure_plate_id(name).is_some())
+    } else if (name == LEVER || button_id(name).is_some() || pressure_plate_id(name).is_some())
         && property(state, "powered") == Some("true")
     {
         15
@@ -241,13 +264,14 @@ impl World {
         self.set_switch_power(pos, state, if powered_switch(state) { 0 } else { 15 });
     }
 
-    pub(crate) fn press_stone_button(&mut self, pos: BlockPos, state: u32) {
+    pub(crate) fn press_button(&mut self, pos: BlockPos, state: u32, button: &'static str) {
         if !powered_switch(state) && self.set_switch_power(pos, state, 15) {
-            self.schedule_redstone(STONE_BUTTON, pos, STONE_BUTTON_PULSE, NORMAL);
+            let delay = if button == STONE_BUTTON { 20 } else { 30 };
+            self.schedule_redstone(button, pos, delay, NORMAL);
         }
     }
 
-    pub(crate) fn tick_stone_button(&mut self, pos: BlockPos, state: u32) {
+    pub(crate) fn tick_button(&mut self, pos: BlockPos, state: u32) {
         if powered_switch(state) {
             self.set_switch_power(pos, state, 0);
         }
@@ -383,8 +407,9 @@ impl World {
                 }
             } else if matches!(
                 name,
-                Some(WIRE | LEVER | STONE_BUTTON | TORCH | WALL_TORCH | REDSTONE_BLOCK)
-            ) || name.and_then(pressure_plate_id).is_some()
+                Some(WIRE | LEVER | TORCH | WALL_TORCH | REDSTONE_BLOCK)
+            ) || name.and_then(button_id).is_some()
+                || name.and_then(pressure_plate_id).is_some()
                 || (is_diode(name) && {
                     let facing = diode_input_direction(neighbor_state);
                     facing == direction || facing == direction.opposite()

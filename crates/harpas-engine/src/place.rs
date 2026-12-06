@@ -27,9 +27,7 @@ use crate::furnace::{FURNACE, Furnace};
 use crate::inventory::{self, ItemStack};
 use crate::item_data::ItemCodec;
 use crate::neighbor::step;
-use crate::redstone::{
-    self, COMPARATOR, LAMP, LEVER, REPEATER, STONE_BUTTON, TORCH, WALL_TORCH, WIRE,
-};
+use crate::redstone::{self, COMPARATOR, LAMP, LEVER, REPEATER, TORCH, WALL_TORCH, WIRE};
 use crate::world::World;
 use crate::{Game, neighbor, player};
 
@@ -306,9 +304,9 @@ impl Game {
                     }
                     return Placed::No;
                 }
-                Some(STONE_BUTTON) => {
+                Some(button) if redstone::button_id(button).is_some() => {
                     if let Some(world) = &mut self.world {
-                        world.press_stone_button(hit, clicked);
+                        world.press_button(hit, clicked, button);
                     }
                     return Placed::No;
                 }
@@ -487,7 +485,7 @@ impl Game {
                 && (context.face == Direction::Up || !context.upper_half());
             if bottom { "bottom" } else { "top" }
         };
-        if matches!(name, LEVER | STONE_BUTTON) {
+        if name == LEVER || redstone::button_id(name).is_some() {
             let attached = |outward| {
                 let (face, facing) = match outward {
                     Direction::Up => ("floor", context.facing),

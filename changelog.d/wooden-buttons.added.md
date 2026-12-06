@@ -1,0 +1,1 @@
+- Wooden buttons attach to floors, walls and ceilings and send a 30-tick redstone pulse when clicked, with the remaining delay saved across chunk reloads.

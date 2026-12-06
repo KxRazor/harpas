@@ -29,7 +29,7 @@ use crate::chest::CHEST;
 use crate::container_storage::new_tag;
 use crate::furnace::{FURNACE, Furnace};
 use crate::redstone::{
-    COMPARATOR, LAMP, REPEATER, STONE_BUTTON, TORCH, WALL_TORCH, WIRE, diode_input_direction,
+    COMPARATOR, LAMP, REPEATER, TORCH, WALL_TORCH, WIRE, button_id, diode_input_direction,
     is_diode, powered_switch, pressure_plate_id, supports_pressure_plate, supports_wire,
     torch_support,
 };
@@ -564,10 +564,12 @@ impl World {
         };
         let name = block_states().name(state);
         let is_plate = name.and_then(pressure_plate_id).is_some();
+        let is_button = name.and_then(button_id).is_some();
         if !matches!(
             name,
-            Some(CHEST | WIRE | TORCH | WALL_TORCH | REPEATER | COMPARATOR | STONE_BUTTON)
+            Some(CHEST | WIRE | TORCH | WALL_TORCH | REPEATER | COMPARATOR)
         ) && !is_plate
+            && !is_button
             && !self.neighborhood_loaded(update.pos)
         {
             return;
@@ -597,7 +599,7 @@ impl World {
             } else {
                 state
             }
-        } else if name == Some(STONE_BUTTON) {
+        } else if is_button {
             if loses_face_attachment(state, update.direction, update.neighbor_state) {
                 block::removed(state)
             } else {

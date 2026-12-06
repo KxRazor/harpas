@@ -27,7 +27,7 @@ use crate::furnace::{FURNACE, Furnace};
 use crate::inventory::{self, ItemStack};
 use crate::item_data::ItemCodec;
 use crate::neighbor::step;
-use crate::redstone::{self, LAMP, LEVER, TORCH, WALL_TORCH, WIRE};
+use crate::redstone::{self, LAMP, LEVER, REPEATER, TORCH, WALL_TORCH, WIRE};
 use crate::world::World;
 use crate::{Game, neighbor, player};
 
@@ -313,6 +313,12 @@ impl Game {
                         return Placed::No;
                     }
                 }
+                Some(REPEATER) if mode != player::GameMode::Adventure => {
+                    if let Some(world) = &mut self.world {
+                        world.cycle_repeater_delay(hit, clicked);
+                    }
+                    return Placed::No;
+                }
                 Some("minecraft:crafting_table") => self.open_crafting_table(index, hit),
                 Some(CHEST) => self.open_chest(index, hit),
                 Some(FURNACE) => self.open_furnace(index, hit),
@@ -409,6 +415,11 @@ impl Game {
         if !world.set_block(pos, state, neighbor::UPDATE_ALL, neighbor::UPDATE_LIMIT) {
             return Placed::No;
         }
+        if let Some(current) = world.block_state(pos)
+            && block_states().name(current) == Some(REPEATER)
+        {
+            world.repeater_placed_by_player(pos, current);
+        }
         Placed::Yes
     }
 
@@ -432,6 +443,14 @@ impl Game {
                         Some(with(wall, &[("facing", support.opposite().name())]))
                     }
                 });
+        }
+        if name == REPEATER {
+            let world = self.world.as_ref()?;
+            let below = world.block_state(step(context.pos, Direction::Down))?;
+            return block_behavior().is_top_rigid(below).then(|| {
+                let state = with(block, &[("facing", context.facing.opposite().name())]);
+                world.repeater_shape(context.pos, state)
+            });
         }
         let short = name.strip_prefix("minecraft:").unwrap_or(name);
         let (_, properties) = states.properties(block)?;

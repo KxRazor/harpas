@@ -447,6 +447,9 @@ as shown by the parity report.
   - [x] A redstone torch burns out after eight turn-offs within 60 game ticks and retries after 160.
         The rapid-switching and recovery sequence and the 60/61-tick cutoff are compared with vanilla
         (`redstone_parity`).
+  - [x] Redstone repeaters send power in one direction and cycle through four delays when clicked.
+        Compare all four delays, short pulses, locking by another repeater, and pending ticks
+        across a save and reload (`redstone_parity`).
 - [ ] Items and data components, inventories and containers, crafting and smelting, loot tables.
   - [x] The item registry, item stacks, and the player's inventory menu in Creative, with its changes sent to
         the client.

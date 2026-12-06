@@ -1,4 +1,4 @@
-//! Compare levers, torches, wire and lamps in a frozen vanilla world, one game tick at a time.
+//! Compare levers, torches, repeaters, wire and lamps in a frozen vanilla world, one game tick at a time.
 
 #[allow(dead_code)]
 #[path = "../../harpas-worldgen/tests/reference/mod.rs"]
@@ -347,6 +347,198 @@ fn redstone_torches_invert_with_a_two_tick_delay() {
     for (torch, support) in [floor, wall].into_iter().zip(supports) {
         set(&mut server, &mut world, support, "minecraft:air", &[]);
         compare_block(&mut server, &world, torch, "minecraft:air", &[]);
+    }
+    server.stop();
+}
+
+#[test]
+#[ignore = "needs Mojang's server: docs/parity.md#locally"]
+fn repeaters_delay_signals_across_a_chunk_border_and_survive_reload() {
+    let reference = Reference::required();
+    let dir = reference.temp.0.join("vanilla");
+    let mut server = start_flat(&reference, &dir);
+    server.command("forceload add 0 0 31 15");
+    let mut world = copy_circuit(&mut server, &reference, &dir);
+    let harpas = reference.temp.0.join("harpas");
+    let chunks = [ChunkPos { x: 0, z: 0 }, ChunkPos { x: 1, z: 0 }];
+    let circuits = [(3, "1"), (6, "2"), (9, "3"), (12, "4")];
+    let at = |x, z| BlockPos { x, y: 65, z };
+    let lever = |powered| [("face", "floor"), ("facing", "north"), ("powered", powered)];
+    for (z, delay) in circuits {
+        for x in 13..=16 {
+            set(
+                &mut server,
+                &mut world,
+                BlockPos { y: 64, ..at(x, z) },
+                "minecraft:stone",
+                &[],
+            );
+        }
+        set(
+            &mut server,
+            &mut world,
+            at(13, z),
+            "minecraft:lever",
+            &lever("false"),
+        );
+        set(
+            &mut server,
+            &mut world,
+            at(15, z),
+            "minecraft:repeater",
+            &[("facing", "west"), ("delay", delay)],
+        );
+        for (x, z) in [(17, z), (15, z + 1)] {
+            set(
+                &mut server,
+                &mut world,
+                at(x, z),
+                "minecraft:redstone_lamp",
+                &[],
+            );
+        }
+        set(
+            &mut server,
+            &mut world,
+            at(14, z),
+            "minecraft:redstone_wire",
+            &[("east", "side"), ("west", "side")],
+        );
+        if delay == "4" {
+            set(
+                &mut server,
+                &mut world,
+                at(16, z),
+                "minecraft:redstone_wire",
+                &[("east", "side"), ("west", "side")],
+            );
+        } else {
+            set(&mut server, &mut world, at(16, z), "minecraft:stone", &[]);
+        }
+    }
+
+    let mut elapsed = 0;
+    // A zero-tick input still produces a pulse, stretched to the configured delay.
+    for (inputs, duration) in [
+        (&["true"][..], 8),
+        (&["false"][..], 12),
+        (&["true", "false"][..], 20),
+    ] {
+        for &powered in inputs {
+            for (z, _) in circuits {
+                set(
+                    &mut server,
+                    &mut world,
+                    at(13, z),
+                    "minecraft:lever",
+                    &lever(powered),
+                );
+            }
+        }
+        for tick in 1..=duration {
+            elapsed += 1;
+            step(&mut server, elapsed);
+            world.tick_scheduled();
+            for (index, (z, delay)) in circuits.into_iter().enumerate() {
+                let delay_ticks = (index + 1) * 2;
+                let (powered, lit) = match duration {
+                    8 => (tick >= delay_ticks, tick >= delay_ticks),
+                    12 => (tick < delay_ticks, tick < delay_ticks + 4),
+                    _ => (
+                        (delay_ticks..delay_ticks * 2).contains(&tick),
+                        (delay_ticks..delay_ticks * 2 + 4).contains(&tick),
+                    ),
+                };
+                compare_block(
+                    &mut server,
+                    &world,
+                    at(15, z),
+                    "minecraft:repeater",
+                    &[
+                        ("facing", "west"),
+                        ("delay", delay),
+                        ("locked", "false"),
+                        ("powered", if powered { "true" } else { "false" }),
+                    ],
+                );
+                compare(&mut server, &world, at(17, z), lit);
+                compare(&mut server, &world, at(15, z + 1), false);
+            }
+            if elapsed == 1 {
+                server.command("save-all flush");
+                server.wait_for("Saved the game");
+                world.flush().unwrap();
+                let ticks = |dir: &Path| {
+                    let region = dimension_dir(dir, "minecraft:overworld").join("region");
+                    read_chunk(&region, 0, 0)
+                        .unwrap()
+                        .unwrap()
+                        .get("block_ticks")
+                        .cloned()
+                };
+                assert_eq!(ticks(&harpas), ticks(&dir.join("world")));
+                drop(world);
+                world = load(&harpas, &chunks);
+            }
+        }
+    }
+
+    let side = at(15, 2);
+    let support = BlockPos { y: 64, ..side };
+    for pos in [support, BlockPos { z: 1, ..support }] {
+        set(&mut server, &mut world, pos, "minecraft:stone", &[]);
+    }
+    set(
+        &mut server,
+        &mut world,
+        at(15, 1),
+        "minecraft:lever",
+        &lever("true"),
+    );
+    set(
+        &mut server,
+        &mut world,
+        side,
+        "minecraft:repeater",
+        &[("facing", "north"), ("powered", "true")],
+    );
+    let repeater = at(15, 3);
+    let check_lock = |server: &mut Server, world: &World, locked, powered| {
+        compare_block(
+            server,
+            world,
+            repeater,
+            "minecraft:repeater",
+            &[
+                ("facing", "west"),
+                ("delay", "1"),
+                ("locked", locked),
+                ("powered", powered),
+            ],
+        );
+    };
+    check_lock(&mut server, &world, "true", "false");
+    set(
+        &mut server,
+        &mut world,
+        at(13, 3),
+        "minecraft:lever",
+        &lever("true"),
+    );
+    for _ in 0..2 {
+        elapsed += 1;
+        step(&mut server, elapsed);
+        world.tick_scheduled();
+        check_lock(&mut server, &world, "true", "false");
+    }
+    set(&mut server, &mut world, support, "minecraft:air", &[]);
+    compare_block(&mut server, &world, side, "minecraft:air", &[]);
+    check_lock(&mut server, &world, "false", "false");
+    for powered in ["false", "true"] {
+        elapsed += 1;
+        step(&mut server, elapsed);
+        world.tick_scheduled();
+        check_lock(&mut server, &world, "false", powered);
     }
     server.stop();
 }

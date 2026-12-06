@@ -26,7 +26,7 @@ use crate::block::{self, BlockPos};
 use crate::chest::CHEST;
 use crate::furnace::{FURNACE, Furnace};
 use crate::redstone::{
-    LAMP, LEVER, TORCH, WALL_TORCH, WIRE, powered_lever, supports_wire, torch_support,
+    LAMP, LEVER, REPEATER, TORCH, WALL_TORCH, WIRE, powered_lever, supports_wire, torch_support,
 };
 use crate::world::{ChunkState, World};
 
@@ -76,6 +76,7 @@ struct NeighborUpdates {
     source: BlockPos,
     /// Ordinary block changes stop when superseded; explicit redstone notifications do not.
     expected_state: Option<u32>,
+    skip: Option<Direction>,
     /// The next direction, in [`UPDATE_ORDER`].
     next: usize,
 }
@@ -84,6 +85,7 @@ struct NeighborUpdates {
 #[derive(Debug, Clone, Copy)]
 enum Entry {
     Shape(ShapeUpdate),
+    Neighbor(BlockPos),
     Neighbors(NeighborUpdates),
 }
 
@@ -268,8 +270,17 @@ impl World {
                 self.notify_neighbors(step(pos, direction), None);
             }
         }
+        if old_name == Some(REPEATER) && new_name != REPEATER && flags & UPDATE_NEIGHBORS != 0 {
+            self.update_repeater_output(pos, old);
+        }
         // `onPlace`, as the chunk sets the block.
         self.liquid_changed(pos, state, delay);
+        if new_name == REPEATER
+            && flags & UPDATE_KNOWN_SHAPE == 0
+            && self.block_state(pos) == Some(state)
+        {
+            self.update_repeater_output(pos, state);
+        }
         let placed_wire =
             flags & UPDATE_NEIGHBORS != 0 && new_name == WIRE && old_name != Some(WIRE);
         if placed_wire && self.block_state(pos) == Some(state) {
@@ -387,11 +398,27 @@ impl World {
     }
 
     pub(crate) fn notify_neighbors(&mut self, pos: BlockPos, expected_state: Option<u32>) {
+        self.enqueue_neighbors(pos, expected_state, None);
+    }
+
+    /// `DiodeBlock.updateNeighborsInFront`: the output block, then its neighbors except the diode.
+    pub(crate) fn notify_diode_output(&mut self, output: BlockPos, input: Direction) {
+        self.add_and_run(output, Entry::Neighbor(output));
+        self.enqueue_neighbors(output, None, Some(input));
+    }
+
+    fn enqueue_neighbors(
+        &mut self,
+        pos: BlockPos,
+        expected_state: Option<u32>,
+        skip: Option<Direction>,
+    ) {
         self.add_and_run(
             pos,
             Entry::Neighbors(NeighborUpdates {
                 source: pos,
                 expected_state,
+                skip,
                 next: 0,
             }),
         );
@@ -434,6 +461,10 @@ impl World {
                         self.execute_shape_update(update);
                         false
                     }
+                    Entry::Neighbor(target) => {
+                        self.neighbor_changed(target);
+                        false
+                    }
                     Entry::Neighbors(mut updates) => {
                         if let Some(state) = updates.expected_state
                             && self.block_state(updates.source) != Some(state)
@@ -441,10 +472,12 @@ impl World {
                             self.updater.stack.remove(top);
                             break;
                         }
-                        let target = step(updates.source, UPDATE_ORDER[updates.next]);
+                        let direction = UPDATE_ORDER[updates.next];
                         updates.next += 1;
                         self.updater.stack[top] = Entry::Neighbors(updates);
-                        self.neighbor_changed(target);
+                        if updates.skip != Some(direction) {
+                            self.neighbor_changed(step(updates.source, direction));
+                        }
                         updates.next < UPDATE_ORDER.len()
                     }
                 };
@@ -468,6 +501,7 @@ impl World {
         match block_states().name(state) {
             Some(LAMP) => self.update_lamp(pos, state),
             Some(WIRE) => self.wire_neighbor_changed(pos, state),
+            Some(REPEATER) => self.repeater_neighbor_changed(pos, state),
             Some(kind @ (TORCH | WALL_TORCH)) => self.update_torch(pos, state, kind),
             _ if self.neighborhood_loaded(pos) => self.liquid_changed(pos, state, None),
             _ => {}
@@ -483,7 +517,7 @@ impl World {
             return;
         };
         let name = block_states().name(state);
-        if !matches!(name, Some(CHEST | WIRE | TORCH | WALL_TORCH))
+        if !matches!(name, Some(CHEST | WIRE | TORCH | WALL_TORCH | REPEATER))
             && !self.neighborhood_loaded(update.pos)
         {
             return;
@@ -495,6 +529,8 @@ impl World {
                 Direction::Down => state,
                 _ => self.wire_shape(update.pos, state, false),
             }
+        } else if name == Some(REPEATER) {
+            self.repeater_shape_changed(update.pos, state, update.direction, update.neighbor_state)
         } else if matches!(name, Some(TORCH | WALL_TORCH)) {
             if update.direction == torch_support(state)
                 && !supports_torch(update.neighbor_state, update.direction)

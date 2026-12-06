@@ -1,4 +1,4 @@
-//! Redstone signal sources, dust and the scheduled ticks of torches and lamps.
+//! Redstone signal sources, dust and the scheduled ticks of torches, repeaters and lamps.
 
 use std::collections::VecDeque;
 
@@ -19,6 +19,12 @@ pub(crate) const LAMP: &str = "minecraft:redstone_lamp";
 pub(crate) const WIRE: &str = "minecraft:redstone_wire";
 pub(crate) const TORCH: &str = "minecraft:redstone_torch";
 pub(crate) const WALL_TORCH: &str = "minecraft:redstone_wall_torch";
+pub(crate) const REPEATER: &str = "minecraft:repeater";
+const COMPARATOR: &str = "minecraft:comparator";
+const REPEATER_DELAYS: [&str; 4] = ["1", "2", "3", "4"];
+const HIGH: i32 = -1;
+const VERY_HIGH: i32 = -2;
+const EXTREMELY_HIGH: i32 = -3;
 
 const HORIZONTAL: [(Direction, Face); 4] = [
     (Direction::North, Face::North),
@@ -64,6 +70,7 @@ pub(crate) fn tick_id(id: &str) -> Option<&'static str> {
         LAMP | "redstone_lamp" => Some(LAMP),
         TORCH | "redstone_torch" => Some(TORCH),
         WALL_TORCH | "redstone_wall_torch" => Some(WALL_TORCH),
+        REPEATER | "repeater" => Some(REPEATER),
         _ => None,
     }
 }
@@ -98,6 +105,28 @@ fn torch_outputs(state: u32, to: Direction) -> bool {
     matches!(block_states().name(state), Some(TORCH | WALL_TORCH))
         && property(state, "lit") == Some("true")
         && to != torch_support(state)
+}
+
+// Diodes store the input direction as their facing.
+fn diode_input_direction(state: u32) -> Direction {
+    property(state, "facing")
+        .and_then(Direction::from_name)
+        .expect("a redstone diode has a facing")
+}
+
+fn repeater_outputs(state: u32, to: Direction) -> bool {
+    block_states().name(state) == Some(REPEATER)
+        && property(state, "powered") == Some("true")
+        && diode_input_direction(state).opposite() == to
+}
+
+fn repeater_delay(state: u32) -> usize {
+    match property(state, "delay") {
+        Some("2") => 2,
+        Some("3") => 3,
+        Some("4") => 4,
+        _ => 1,
+    }
 }
 
 fn wire_power(state: u32) -> usize {
@@ -170,7 +199,10 @@ impl World {
             } else if matches!(
                 block_states().name(neighbor_state),
                 Some(WIRE | LEVER | TORCH | WALL_TORCH)
-            ) || (!behavior.is_redstone_conductor(neighbor_state)
+            ) || (block_states().name(neighbor_state) == Some(REPEATER) && {
+                let facing = diode_input_direction(neighbor_state);
+                facing == direction || facing == direction.opposite()
+            }) || (!behavior.is_redstone_conductor(neighbor_state)
                 && wire_at(step(neighbor, Direction::Down)))
             {
                 "side"
@@ -341,7 +373,7 @@ impl World {
         let reacts_to_signal = |state| {
             matches!(
                 block_states().name(state),
-                Some(WIRE | LAMP | TORCH | WALL_TORCH)
+                Some(WIRE | LAMP | TORCH | WALL_TORCH | REPEATER)
             )
         };
         let mut positions = Vec::new();
@@ -390,6 +422,13 @@ impl World {
                     }
                 }
                 Some(LAMP) => self.update_lamp(pos, state),
+                Some(REPEATER) => {
+                    let new = self.repeater_shape(pos, state);
+                    self.set_block(pos, new, UPDATE_CLIENTS, UPDATE_LIMIT);
+                    if self.block_state(pos) == Some(new) {
+                        self.repeater_neighbor_changed(pos, new);
+                    }
+                }
                 Some(kind @ (TORCH | WALL_TORCH)) => {
                     let direction = torch_support(state);
                     let support = step(pos, direction);
@@ -432,12 +471,14 @@ impl World {
             block_at(neighbor).is_some_and(|state| {
                 powered_lever(state)
                     || torch_outputs(state, direction.opposite())
+                    || repeater_outputs(state, direction.opposite())
                     || (include_wire && self.wire_outputs(neighbor, state, direction.opposite()))
                     || (block_behavior().is_redstone_conductor(state)
                         && Direction::ALL.into_iter().any(|side| {
                             let source = step(neighbor, side);
                             block_at(source).is_some_and(|state| {
                                 (powered_lever(state) && connected_direction(state) == Some(side))
+                                    || repeater_outputs(state, side.opposite())
                                     || (side == Direction::Down
                                         && torch_outputs(state, Direction::Up))
                                     || (include_wire
@@ -530,5 +571,135 @@ impl World {
         if self.block_ticks.schedule(kind, pos, self.game_time, delay) {
             self.mark_changed(pos.chunk());
         }
+    }
+
+    pub(crate) fn cycle_repeater_delay(&mut self, pos: BlockPos, state: u32) {
+        let next = REPEATER_DELAYS[repeater_delay(state) % REPEATER_DELAYS.len()];
+        self.set_block(
+            pos,
+            with(state, &[("delay", next)]),
+            UPDATE_ALL,
+            UPDATE_LIMIT,
+        );
+    }
+
+    pub(crate) fn repeater_shape(&self, pos: BlockPos, state: u32) -> u32 {
+        let locked = self.repeater_locked(pos, state);
+        with(state, &[("locked", if locked { "true" } else { "false" })])
+    }
+
+    pub(crate) fn repeater_shape_changed(
+        &self,
+        pos: BlockPos,
+        state: u32,
+        direction: Direction,
+        neighbor: u32,
+    ) -> u32 {
+        let input = diode_input_direction(state);
+        if direction == Direction::Down && !block_behavior().is_top_rigid(neighbor) {
+            crate::block::removed(state)
+        } else if direction != input && direction != input.opposite() {
+            self.repeater_shape(pos, state)
+        } else {
+            state
+        }
+    }
+
+    fn repeater_locked(&self, pos: BlockPos, state: u32) -> bool {
+        let side = diode_input_direction(state).clockwise();
+        [side, side.opposite()].into_iter().any(|direction| {
+            self.block_state(step(pos, direction))
+                .is_some_and(|state| repeater_outputs(state, direction.opposite()))
+        })
+    }
+
+    fn repeater_input(&self, pos: BlockPos, state: u32) -> Option<bool> {
+        let direction = diode_input_direction(state);
+        if self
+            .block_state(step(pos, direction))
+            .is_some_and(|state| wire_power(state) != 0)
+        {
+            Some(true)
+        } else {
+            self.signal_from(pos, [direction], true)
+        }
+    }
+
+    pub(crate) fn repeater_placed_by_player(&mut self, pos: BlockPos, state: u32) {
+        if self.repeater_input(pos, state) == Some(true) {
+            self.schedule_redstone_tick(REPEATER, pos, 1);
+        }
+    }
+
+    pub(crate) fn repeater_neighbor_changed(&mut self, pos: BlockPos, state: u32) {
+        if !self
+            .block_state(step(pos, Direction::Down))
+            .is_some_and(|below| block_behavior().is_top_rigid(below))
+        {
+            self.drop_resources(state, pos, &crate::inventory::ItemStack::empty());
+            self.set_block(pos, crate::block::removed(state), UPDATE_ALL, UPDATE_LIMIT);
+            for direction in Direction::ALL {
+                self.notify_neighbors(step(pos, direction), None);
+            }
+            return;
+        }
+        let powered = property(state, "powered") == Some("true");
+        if self.repeater_locked(pos, state)
+            || self.due_repeaters.contains(&pos)
+            || self.repeater_input(pos, state) != Some(!powered)
+        {
+            return;
+        }
+        let output = diode_input_direction(state).opposite();
+        let feeds_diode = self.block_state(step(pos, output)).is_some_and(|next| {
+            matches!(block_states().name(next), Some(REPEATER | COMPARATOR))
+                && diode_input_direction(next) != output
+        });
+        let priority = if feeds_diode {
+            EXTREMELY_HIGH
+        } else if powered {
+            VERY_HIGH
+        } else {
+            HIGH
+        };
+        self.schedule_repeater(pos, state, priority);
+    }
+
+    pub(crate) fn tick_repeater(&mut self, pos: BlockPos, state: u32) {
+        if self.repeater_locked(pos, state) {
+            return;
+        }
+        let Some(input) = self.repeater_input(pos, state) else {
+            self.schedule_redstone_tick(REPEATER, pos, 1);
+            return;
+        };
+        let powered = property(state, "powered") == Some("true");
+        if powered && input {
+            return;
+        }
+        let new = with(
+            state,
+            &[("powered", if powered { "false" } else { "true" })],
+        );
+        if self.set_block(pos, new, UPDATE_CLIENTS, UPDATE_LIMIT) && !powered && !input {
+            // Once a turn-on is scheduled, it emits a pulse even if the input fell before that tick.
+            self.schedule_repeater(pos, state, VERY_HIGH);
+        }
+    }
+
+    fn schedule_repeater(&mut self, pos: BlockPos, state: u32, priority: i32) {
+        let delay = (repeater_delay(state) * 2) as i32;
+        if self
+            .block_ticks
+            .schedule_with_priority(REPEATER, pos, self.game_time, delay, priority)
+        {
+            self.mark_changed(pos.chunk());
+        }
+    }
+
+    pub(crate) fn update_repeater_output(&mut self, pos: BlockPos, state: u32) {
+        let input = diode_input_direction(state);
+        let output = step(pos, input.opposite());
+        self.notify_diode_output(output, input);
     }
 }

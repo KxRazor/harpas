@@ -23,7 +23,10 @@ use crate::feature::{BlockGetter, FeatureWorld};
 use crate::placement::StateSet;
 use crate::survival::{SurvivalRule, compile_block_survival};
 
-pub use crate::connection_shape::{chest_shape, supports_torch};
+pub use crate::connection_shape::{
+    chest_shape, face_attachment_direction, loses_face_attachment, supports_face_attachment,
+    supports_torch,
+};
 
 /// One of the six directions (`Direction`), in vanilla's order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

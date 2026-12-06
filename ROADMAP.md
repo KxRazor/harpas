@@ -453,6 +453,9 @@ as shown by the parity report.
   - [x] Redstone comparators compare or subtract side power and can read a simple chest directly
         or through one conducting block. Output strengths, two-tick updates and pending ticks
         across a save and reload are compared with vanilla (`redstone_parity`).
+  - [x] Stone buttons attach to floors, walls and ceilings. A click powers nearby dust and the
+        support for 20 game ticks. Repeated clicks and the remaining delay across a save and reload
+        are compared with vanilla (`stone_button_parity`).
 - [ ] Items and data components, inventories and containers, crafting and smelting, loot tables.
   - [x] The item registry, item stacks, and the player's inventory menu in Creative, with its changes sent to
         the client.

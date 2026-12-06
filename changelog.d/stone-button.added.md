@@ -1,0 +1,1 @@
+- Stone buttons attach to floors, walls and ceilings and send a 20-tick redstone pulse that survives saving and reloading.

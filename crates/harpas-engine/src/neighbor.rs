@@ -19,7 +19,9 @@ use std::io;
 use harpas_core::block::block_states;
 use harpas_core::block_behavior::block_behavior;
 use harpas_worldgen::BlockGetter;
-use harpas_worldgen::shape_update::{Direction, chest_shape, supports_torch};
+use harpas_worldgen::shape_update::{
+    Direction, chest_shape, loses_face_attachment, supports_torch,
+};
 use log::error;
 
 use crate::block::{self, BlockPos};
@@ -27,8 +29,8 @@ use crate::chest::CHEST;
 use crate::container_storage::new_tag;
 use crate::furnace::{FURNACE, Furnace};
 use crate::redstone::{
-    COMPARATOR, LAMP, LEVER, REPEATER, TORCH, WALL_TORCH, WIRE, diode_input_direction, is_diode,
-    powered_lever, supports_wire, torch_support,
+    COMPARATOR, LAMP, REPEATER, STONE_BUTTON, TORCH, WALL_TORCH, WIRE, diode_input_direction,
+    is_diode, powered_face_switch, supports_wire, torch_support,
 };
 use crate::world::{ChunkState, World};
 
@@ -268,9 +270,8 @@ impl World {
         if block::changes_light(old, state) {
             self.relight_around(pos);
         }
-        // `LeverBlock.affectNeighborsAfterRemoval` runs before the ordinary block updates.
-        if flags & UPDATE_NEIGHBORS != 0 && new_name != LEVER && powered_lever(old) {
-            self.update_lever_neighbors(pos, old);
+        if flags & UPDATE_NEIGHBORS != 0 && old_name != Some(new_name) && powered_face_switch(old) {
+            self.update_face_switch_neighbors(pos, old);
         }
         if flags & UPDATE_NEIGHBORS != 0 && old_name == Some(WIRE) && new_name != WIRE {
             self.update_wire_neighbors(pos);
@@ -563,7 +564,7 @@ impl World {
         let name = block_states().name(state);
         if !matches!(
             name,
-            Some(CHEST | WIRE | TORCH | WALL_TORCH | REPEATER | COMPARATOR)
+            Some(CHEST | WIRE | TORCH | WALL_TORCH | REPEATER | COMPARATOR | STONE_BUTTON)
         ) && !self.neighborhood_loaded(update.pos)
         {
             return;
@@ -581,6 +582,12 @@ impl World {
             if update.direction == torch_support(state)
                 && !supports_torch(update.neighbor_state, update.direction)
             {
+                block::removed(state)
+            } else {
+                state
+            }
+        } else if name == Some(STONE_BUTTON) {
+            if loses_face_attachment(state, update.direction, update.neighbor_state) {
                 block::removed(state)
             } else {
                 state

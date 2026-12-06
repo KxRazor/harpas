@@ -235,6 +235,10 @@ impl<T: Copy + Eq + Hash> LevelTicks<T> {
         self.containers.contains_key(&chunk)
     }
 
+    pub(crate) fn pending_chunks(&self) -> impl Iterator<Item = ChunkPos> + '_ {
+        self.next_tick.iter().map(|&(chunk, _)| chunk)
+    }
+
     /// The chunk's ticks as it saves them at `game_time`.
     pub(crate) fn pack(&self, chunk: ChunkPos, game_time: i64) -> Vec<SavedTick<T>> {
         self.containers

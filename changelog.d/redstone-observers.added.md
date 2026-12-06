@@ -1,0 +1,1 @@
+- Observers detect block changes in front of them and emit a two-game-tick redstone pulse out the back, with pending ticks saved across chunk reloads.

@@ -27,7 +27,9 @@ use crate::furnace::{FURNACE, Furnace};
 use crate::inventory::{self, ItemStack};
 use crate::item_data::ItemCodec;
 use crate::neighbor::step;
-use crate::redstone::{self, COMPARATOR, LAMP, LEVER, OBSERVER, REPEATER, TORCH, WALL_TORCH, WIRE};
+use crate::redstone::{
+    self, COMPARATOR, IRON_TRAPDOOR, LAMP, LEVER, OBSERVER, REPEATER, TORCH, WALL_TORCH, WIRE,
+};
 use crate::world::World;
 use crate::{Game, neighbor, player};
 
@@ -536,6 +538,32 @@ impl Game {
             return Some(with(
                 block,
                 &[("lit", if powered { "true" } else { "false" })],
+            ));
+        }
+        if name == IRON_TRAPDOOR {
+            let (facing, half) = if !context.replace_clicked
+                && !matches!(context.face, Direction::Up | Direction::Down)
+            {
+                (context.face, half())
+            } else {
+                let half = if context.face == Direction::Up {
+                    "bottom"
+                } else {
+                    "top"
+                };
+                (context.facing.opposite(), half)
+            };
+            let powered = self.world.as_ref()?.has_signal(context.pos, true) == Some(true);
+            let powered = if powered { "true" } else { "false" };
+            return Some(with(
+                block,
+                &[
+                    ("facing", facing.name()),
+                    ("half", half),
+                    ("open", powered),
+                    ("powered", powered),
+                    ("waterlogged", water()),
+                ],
             ));
         }
         if keys.is_empty() {

@@ -469,6 +469,9 @@ as shown by the parity report.
   - [x] Observers detect changes in front and emit a two-game-tick pulse out the back after two game
         ticks. Compare a pulse across a chunk border, conducted power and pending ticks after a reload
         (`redstone_parity`).
+  - [x] Iron trapdoors take their orientation, half and initial power from placement and open and close with
+        redstone. Java client placement, clicks, and lever and pressure plate signals across chunk borders
+        are compared with vanilla (`iron_trapdoor_parity`).
 - [ ] Items and data components, inventories and containers, crafting and smelting, loot tables.
   - [x] The item registry, item stacks, and the player's inventory menu in Creative, with its changes sent to
         the client.

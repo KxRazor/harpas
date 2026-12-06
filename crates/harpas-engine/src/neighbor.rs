@@ -29,9 +29,9 @@ use crate::chest::CHEST;
 use crate::container_storage::new_tag;
 use crate::furnace::{FURNACE, Furnace};
 use crate::redstone::{
-    COMPARATOR, LAMP, OBSERVER, REPEATER, TORCH, WALL_TORCH, WIRE, button_id, input_direction,
-    is_diode, powered_switch, pressure_plate_id, supports_pressure_plate, supports_wire,
-    torch_support,
+    COMPARATOR, IRON_TRAPDOOR, LAMP, OBSERVER, REPEATER, TORCH, WALL_TORCH, WIRE, button_id,
+    input_direction, is_diode, powered_switch, pressure_plate_id, supports_pressure_plate,
+    supports_wire, torch_support,
 };
 use crate::world::{ChunkState, World};
 
@@ -550,6 +550,7 @@ impl World {
         };
         match block_states().name(state) {
             Some(LAMP) => self.update_lamp(pos, state),
+            Some(IRON_TRAPDOOR) => self.update_iron_trapdoor(pos, state),
             Some(WIRE) => self.wire_neighbor_changed(pos, state),
             Some(REPEATER) => self.repeater_neighbor_changed(pos, state),
             Some(COMPARATOR) => self.comparator_neighbor_changed(pos, state),
@@ -576,7 +577,7 @@ impl World {
         let is_button = name.and_then(button_id).is_some();
         if !matches!(
             name,
-            Some(CHEST | WIRE | TORCH | WALL_TORCH | REPEATER | COMPARATOR)
+            Some(CHEST | IRON_TRAPDOOR | WIRE | TORCH | WALL_TORCH | REPEATER | COMPARATOR)
         ) && !is_plate
             && !is_button
             && !self.neighborhood_loaded(update.pos)

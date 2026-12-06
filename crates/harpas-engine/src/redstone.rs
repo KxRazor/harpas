@@ -12,6 +12,7 @@ use crate::block::{BlockPos, MAX_Y, MIN_Y};
 use crate::chest::CHEST;
 use crate::container_storage::new_tag;
 use crate::entity::Aabb;
+use crate::fluid::FluidType;
 use crate::neighbor::{
     LevelEvent, UPDATE_ALL, UPDATE_CLIENTS, UPDATE_KNOWN_SHAPE, UPDATE_LIMIT, step,
 };
@@ -25,6 +26,7 @@ pub(crate) const STONE_PRESSURE_PLATE: &str = "minecraft:stone_pressure_plate";
 const LIGHT_WEIGHTED_PRESSURE_PLATE: &str = "minecraft:light_weighted_pressure_plate";
 const HEAVY_WEIGHTED_PRESSURE_PLATE: &str = "minecraft:heavy_weighted_pressure_plate";
 pub(crate) const LAMP: &str = "minecraft:redstone_lamp";
+pub(crate) const IRON_TRAPDOOR: &str = "minecraft:iron_trapdoor";
 pub(crate) const WIRE: &str = "minecraft:redstone_wire";
 pub(crate) const TORCH: &str = "minecraft:redstone_torch";
 pub(crate) const WALL_TORCH: &str = "minecraft:redstone_wall_torch";
@@ -599,7 +601,7 @@ impl World {
         let reacts_to_signal = |state| {
             matches!(
                 block_states().name(state),
-                Some(WIRE | LAMP | TORCH | WALL_TORCH | REPEATER | COMPARATOR)
+                Some(WIRE | LAMP | IRON_TRAPDOOR | TORCH | WALL_TORCH | REPEATER | COMPARATOR)
             )
         };
         let mut positions = Vec::new();
@@ -648,6 +650,7 @@ impl World {
                     }
                 }
                 Some(LAMP) => self.update_lamp(pos, state),
+                Some(IRON_TRAPDOOR) => self.update_iron_trapdoor(pos, state),
                 Some(COMPARATOR) => self.comparator_neighbor_changed(pos, state),
                 Some(REPEATER) => {
                     let new = self.repeater_shape(pos, state);
@@ -800,6 +803,22 @@ impl World {
         );
         if self.set_block(pos, new, UPDATE_CLIENTS, UPDATE_LIMIT) {
             self.update_directional_output(pos, new);
+        }
+    }
+
+    pub(crate) fn update_iron_trapdoor(&mut self, pos: BlockPos, state: u32) {
+        let Some(powered) = self.has_signal(pos, true) else {
+            return;
+        };
+        let powered = if powered { "true" } else { "false" };
+        if property(state, "powered") == Some(powered) {
+            return;
+        }
+        let new = with(state, &[("powered", powered), ("open", powered)]);
+        if self.set_block(pos, new, UPDATE_CLIENTS, UPDATE_LIMIT)
+            && property(new, "waterlogged") == Some("true")
+        {
+            self.schedule_fluid_tick(pos, FluidType::Water, FluidType::Water.tick_delay());
         }
     }
 

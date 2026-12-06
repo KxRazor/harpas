@@ -27,7 +27,7 @@ use crate::furnace::{FURNACE, Furnace};
 use crate::inventory::{self, ItemStack};
 use crate::item_data::ItemCodec;
 use crate::neighbor::step;
-use crate::redstone::{self, COMPARATOR, LAMP, LEVER, REPEATER, TORCH, WALL_TORCH, WIRE};
+use crate::redstone::{self, COMPARATOR, LAMP, LEVER, OBSERVER, REPEATER, TORCH, WALL_TORCH, WIRE};
 use crate::world::World;
 use crate::{Game, neighbor, player};
 
@@ -182,8 +182,8 @@ impl Context {
         self.location[1] - f64::from(self.pos.y) > 0.5
     }
 
-    /// When placing against a face, its support takes precedence over where the player is looking.
-    fn support_directions(&self) -> [Direction; 6] {
+    /// Directions in order of how closely they match the player's look direction.
+    fn look_directions(&self) -> [Direction; 6] {
         let (yaw_sin, yaw_cos) = self.yaw.to_radians().sin_cos();
         let (pitch_sin, pitch_cos) = self.pitch.to_radians().sin_cos();
         let [look_x, look_y, look_z] = [-yaw_sin * pitch_cos, -pitch_sin, yaw_cos * pitch_cos];
@@ -193,6 +193,12 @@ impl Context {
         };
         let mut directions = Direction::ALL;
         directions.sort_by(|&a, &b| score(b).total_cmp(&score(a)));
+        directions
+    }
+
+    /// When placing against a face, its support takes precedence over where the player is looking.
+    fn support_directions(&self) -> [Direction; 6] {
+        let mut directions = self.look_directions();
         if !self.replace_clicked {
             let support = self.face.opposite();
             let index = directions.iter().position(|&dir| dir == support).unwrap();
@@ -457,6 +463,12 @@ impl Game {
                         Some(with(wall, &[("facing", support.opposite().name())]))
                     }
                 });
+        }
+        if name == OBSERVER {
+            return Some(with(
+                block,
+                &[("facing", context.look_directions()[0].name())],
+            ));
         }
         if redstone::is_diode(Some(name)) {
             let world = self.world.as_ref()?;

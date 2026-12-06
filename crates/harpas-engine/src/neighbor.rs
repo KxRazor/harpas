@@ -29,7 +29,7 @@ use crate::chest::CHEST;
 use crate::container_storage::new_tag;
 use crate::furnace::{FURNACE, Furnace};
 use crate::redstone::{
-    COMPARATOR, LAMP, REPEATER, TORCH, WALL_TORCH, WIRE, button_id, diode_input_direction,
+    COMPARATOR, LAMP, OBSERVER, REPEATER, TORCH, WALL_TORCH, WIRE, button_id, input_direction,
     is_diode, powered_switch, pressure_plate_id, supports_pressure_plate, supports_wire,
     torch_support,
 };
@@ -285,8 +285,13 @@ impl World {
                 self.notify_neighbors(step(pos, direction), None);
             }
         }
-        if is_diode(old_name) && old_name != Some(new_name) && flags & UPDATE_NEIGHBORS != 0 {
-            self.update_diode_output(pos, old);
+        if flags & UPDATE_NEIGHBORS != 0
+            && old_name != Some(new_name)
+            && (is_diode(old_name)
+                || (old_name == Some(OBSERVER)
+                    && crate::place::property(old, "powered") == Some("true")))
+        {
+            self.update_directional_output(pos, old);
         }
         // `onPlace`, as the chunk sets the block.
         self.liquid_changed(pos, state, delay);
@@ -294,7 +299,7 @@ impl World {
             && flags & UPDATE_KNOWN_SHAPE == 0
             && self.block_state(pos) == Some(state)
         {
-            self.update_diode_output(pos, state);
+            self.update_directional_output(pos, state);
         }
         let placed_wire =
             flags & UPDATE_NEIGHBORS != 0 && new_name == WIRE && old_name != Some(WIRE);
@@ -419,9 +424,9 @@ impl World {
         self.enqueue_neighbors(pos, expected_state, None);
     }
 
-    /// `DiodeBlock.updateNeighborsInFront`: the output block, then its neighbors except the diode.
-    pub(crate) fn update_diode_output(&mut self, pos: BlockPos, state: u32) {
-        let input = diode_input_direction(state);
+    /// Notify the output block, then its neighbors except the diode or observer.
+    pub(crate) fn update_directional_output(&mut self, pos: BlockPos, state: u32) {
+        let input = input_direction(state);
         let output = step(pos, input.opposite());
         self.add_and_run(output, Entry::Neighbor(output));
         self.enqueue_neighbors(output, None, Some(input));
@@ -563,6 +568,10 @@ impl World {
             return;
         };
         let name = block_states().name(state);
+        if name == Some(OBSERVER) {
+            self.observer_shape_changed(update.pos, state, update.direction);
+            return;
+        }
         let is_plate = name.and_then(pressure_plate_id).is_some();
         let is_button = name.and_then(button_id).is_some();
         if !matches!(

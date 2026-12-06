@@ -1,4 +1,4 @@
-//! Compare levers, torches, diodes, wire and lamps in a frozen vanilla world, one game tick at a time.
+//! Compare levers, torches, diodes, observers, wire and lamps in a frozen vanilla world, one game tick at a time.
 
 #[allow(dead_code)]
 #[path = "../../harpas-worldgen/tests/reference/mod.rs"]
@@ -347,6 +347,96 @@ fn redstone_torches_invert_with_a_two_tick_delay() {
     for (torch, support) in [floor, wall].into_iter().zip(supports) {
         set(&mut server, &mut world, support, "minecraft:air", &[]);
         compare_block(&mut server, &world, torch, "minecraft:air", &[]);
+    }
+    server.stop();
+}
+
+#[test]
+#[ignore = "needs Mojang's server: docs/parity.md#locally"]
+fn observer_pulse_across_a_chunk_border_survives_reload() {
+    let reference = Reference::required();
+    let dir = reference.temp.0.join("vanilla");
+    let mut server = start_flat(&reference, &dir);
+    server.command("forceload add 0 0 31 15");
+    // Start with an idle observer without running command placement's shape updates.
+    server.command("setblock 16 65 7 observer[facing=west] strict");
+    let mut world = copy_circuit(&mut server, &reference, &dir);
+    let harpas = reference.temp.0.join("harpas");
+    let chunks = [ChunkPos { x: 0, z: 0 }, ChunkPos { x: 1, z: 0 }];
+    let observer = BlockPos { x: 16, y: 65, z: 7 };
+    let input = BlockPos { x: 15, ..observer };
+    let output = BlockPos { x: 17, ..observer };
+    let wire = BlockPos { x: 18, ..observer };
+    let lamp = BlockPos { z: 8, ..output };
+    let side = BlockPos { z: 8, ..observer };
+    let wire_state = |power| {
+        [
+            ("east", "side"),
+            ("west", "side"),
+            ("north", "side"),
+            ("south", "side"),
+            ("power", power),
+        ]
+    };
+    for (pos, name, properties) in [
+        (output, "minecraft:stone", &[][..]),
+        (BlockPos { y: 64, ..wire }, "minecraft:stone", &[]),
+        (wire, "minecraft:redstone_wire", &wire_state("0")),
+        (lamp, "minecraft:redstone_lamp", &[]),
+        (side, "minecraft:redstone_lamp", &[]),
+    ] {
+        set(&mut server, &mut world, pos, name, properties);
+    }
+    for tick in 1..=2 {
+        step(&mut server, tick);
+        world.tick_scheduled();
+    }
+    compare_block(
+        &mut server,
+        &world,
+        observer,
+        "minecraft:observer",
+        &[("facing", "west"), ("powered", "false")],
+    );
+    set(&mut server, &mut world, input, "minecraft:stone", &[]);
+    for tick in 1..=8 {
+        step(&mut server, tick + 2);
+        world.tick_scheduled();
+        let pulsing = (2..4).contains(&tick);
+        compare_block(
+            &mut server,
+            &world,
+            observer,
+            "minecraft:observer",
+            &[
+                ("facing", "west"),
+                ("powered", if pulsing { "true" } else { "false" }),
+            ],
+        );
+        compare_block(
+            &mut server,
+            &world,
+            wire,
+            "minecraft:redstone_wire",
+            &wire_state(if pulsing { "15" } else { "0" }),
+        );
+        compare(&mut server, &world, lamp, (2..8).contains(&tick));
+        compare(&mut server, &world, side, false);
+
+        if tick == 1 || tick == 3 {
+            world.flush().unwrap();
+            drop(world);
+            world = load(&harpas, &chunks);
+        }
+        if tick == 1 || tick == 2 {
+            // A second change while the tick is pending or while it is powered adds no extra pulse.
+            let name = if tick == 1 {
+                "minecraft:air"
+            } else {
+                "minecraft:stone"
+            };
+            set(&mut server, &mut world, input, name, &[]);
+        }
     }
     server.stop();
 }

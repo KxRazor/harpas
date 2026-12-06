@@ -1310,6 +1310,7 @@ impl World {
             {
                 match tick.kind {
                     crate::redstone::LAMP => self.tick_lamp(tick.pos, state),
+                    crate::redstone::OBSERVER => self.tick_observer(tick.pos, state),
                     crate::redstone::REPEATER => self.tick_repeater(tick.pos, state),
                     crate::redstone::COMPARATOR => self.tick_comparator(tick.pos, state),
                     button if crate::redstone::button_id(button).is_some() => {
@@ -6270,6 +6271,34 @@ mod tests {
             assert_eq!(block(&game, repeater), repeater_state(delay, "true"));
             assert!(states.is_air(block(&game, at(11, -50, 5))));
         }
+
+        // The observing face follows the player's look, even when clicking the floor.
+        let observer = at(9, -51, 7);
+        let floor = at(9, -52, 7);
+        for (yaw, pitch, facing) in [
+            (0.0, 0.0, "south"),
+            (90.0, 0.0, "west"),
+            (180.0, 0.0, "north"),
+            (-90.0, 0.0, "east"),
+            (0.0, -90.0, "up"),
+            (0.0, 90.0, "down"),
+        ] {
+            game.world
+                .as_mut()
+                .unwrap()
+                .set_block_state(observer, state("minecraft:air", &[]));
+            game.players[0].player.position.yaw = yaw;
+            game.players[0].player.position.pitch = pitch;
+            place(&mut game, "minecraft:observer", floor, Face::Up, top);
+            assert_eq!(
+                block(&game, observer),
+                state(
+                    "minecraft:observer",
+                    &[("facing", facing), ("powered", "false")]
+                )
+            );
+        }
+        game.players[0].player.position.pitch = 0.0;
 
         for _ in 0..4 {
             number += 1;

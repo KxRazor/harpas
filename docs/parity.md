@@ -174,6 +174,9 @@ This table is the base of the parity report published with every release ([relea
   the power of dust across a chunk border, and the saved output and remaining delay across reload.
   An engine test covers placement, switching modes with a click and changing power through the chest menu.
   Other analog sources and unpacking unopened loot through a comparator remain pending.
+- **Observers.** `redstone_parity` compares detection across a chunk boundary, a two-tick pulse through
+  a conducting block, and repeated changes to the watched block. Harpas saves and reloads both pending
+  ticks during the comparison. An engine test covers placement facing all six directions.
 - **Buttons.** `stone_button_parity` uses a Java client to press stone and oak buttons twice each,
   then compares the buttons, dust and lamps with Harpas tick by tick. It compares the saved release
   tick partway through each pulse and checks the remaining delay after Harpas reloads. Engine tests

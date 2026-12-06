@@ -81,6 +81,11 @@ const fn face(direction: Direction) -> Face {
     }
 }
 
+/// Whether this face can hold a lever or button.
+pub fn supports_face_attachment(state: u32, direction: Direction) -> bool {
+    block_behavior().is_face_sturdy(state, face(direction))
+}
+
 const fn horizontal(direction: Direction) -> bool {
     matches!(
         direction,
@@ -341,7 +346,7 @@ impl Connections {
                 if support != Some(direction) {
                     return state;
                 }
-                if block_behavior().is_face_sturdy(neighbor, face(direction.opposite())) {
+                if supports_face_attachment(neighbor, direction.opposite()) {
                     state
                 } else {
                     self.air

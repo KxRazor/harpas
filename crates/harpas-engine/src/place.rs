@@ -17,7 +17,7 @@ use harpas_core::block::block_states;
 use harpas_core::block_behavior::{Face, block_behavior};
 use harpas_core::item::items;
 use harpas_worldgen::BlockGetter;
-use harpas_worldgen::shape_update::{Direction, supports_torch};
+use harpas_worldgen::shape_update::{Direction, supports_face_attachment, supports_torch};
 
 use crate::block::{self, BlockPos};
 use crate::block_menu::Backing;
@@ -27,7 +27,9 @@ use crate::furnace::{FURNACE, Furnace};
 use crate::inventory::{self, ItemStack};
 use crate::item_data::ItemCodec;
 use crate::neighbor::step;
-use crate::redstone::{self, COMPARATOR, LAMP, LEVER, REPEATER, TORCH, WALL_TORCH, WIRE};
+use crate::redstone::{
+    self, COMPARATOR, LAMP, LEVER, REPEATER, STONE_BUTTON, TORCH, WALL_TORCH, WIRE,
+};
 use crate::world::World;
 use crate::{Game, neighbor, player};
 
@@ -304,6 +306,12 @@ impl Game {
                     }
                     return Placed::No;
                 }
+                Some(STONE_BUTTON) => {
+                    if let Some(world) = &mut self.world {
+                        world.press_stone_button(hit, clicked);
+                    }
+                    return Placed::No;
+                }
                 Some(WIRE) if mode != player::GameMode::Adventure => {
                     if self
                         .world
@@ -479,13 +487,26 @@ impl Game {
                 && (context.face == Direction::Up || !context.upper_half());
             if bottom { "bottom" } else { "top" }
         };
-        if name == LEVER {
-            let (face, facing) = match context.face {
-                Direction::Up => ("floor", context.facing),
-                Direction::Down => ("ceiling", context.facing),
-                direction => ("wall", direction),
+        if matches!(name, LEVER | STONE_BUTTON) {
+            let attached = |outward| {
+                let (face, facing) = match outward {
+                    Direction::Up => ("floor", context.facing),
+                    Direction::Down => ("ceiling", context.facing),
+                    direction => ("wall", direction),
+                };
+                with(block, &[("face", face), ("facing", facing.name())])
             };
-            return Some(with(block, &[("face", face), ("facing", facing.name())]));
+            if name == LEVER {
+                return Some(attached(context.face));
+            }
+            return context
+                .support_directions()
+                .into_iter()
+                .find_map(|support| {
+                    let outward = support.opposite();
+                    supports_face_attachment(self.block_at(step(context.pos, support)), outward)
+                        .then(|| attached(outward))
+                });
         }
         if name == WIRE {
             let world = self.world.as_ref()?;

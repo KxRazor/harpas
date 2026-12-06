@@ -174,6 +174,10 @@ This table is the base of the parity report published with every release ([relea
   the power of dust across a chunk border, and the saved output and remaining delay across reload.
   An engine test covers placement, switching modes with a click and changing power through the chest menu.
   Other analog sources and unpacking unopened loot through a comparator remain pending.
+- **Stone buttons.** `stone_button_parity` uses a Java client to press a vanilla button twice,
+  then compares the button, dust and lamps with Harpas tick by tick. It compares the saved release
+  tick partway through the pulse and checks the remaining delay after Harpas reloads. An engine test
+  covers placement on all three attachment faces, loss of support and the full pulse from a player click.
 - **Shipwreck map chests.** `chest_parity` compares the live menu, saved items, drops, buried treasure
   coordinates and all 16,384 pixels of the initial preview with vanilla 26.1. It checks the named empty map
   when no destination is found and the image and red X sent while holding the map before and after restart.

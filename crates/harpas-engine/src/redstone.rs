@@ -1,4 +1,4 @@
-//! Redstone signal sources, dust and the scheduled ticks of torches, diodes and lamps.
+//! Redstone signal sources, dust and the scheduled ticks of buttons, torches, diodes and lamps.
 
 use std::collections::VecDeque;
 
@@ -18,6 +18,7 @@ use crate::place::{property, with};
 use crate::world::{ChunkPos, ChunkState, World};
 
 pub(crate) const LEVER: &str = "minecraft:lever";
+pub(crate) const STONE_BUTTON: &str = "minecraft:stone_button";
 pub(crate) const LAMP: &str = "minecraft:redstone_lamp";
 pub(crate) const WIRE: &str = "minecraft:redstone_wire";
 pub(crate) const TORCH: &str = "minecraft:redstone_torch";
@@ -30,6 +31,7 @@ const NORMAL: i32 = 0;
 const HIGH: i32 = -1;
 const VERY_HIGH: i32 = -2;
 const EXTREMELY_HIGH: i32 = -3;
+const STONE_BUTTON_PULSE: i32 = 20;
 
 const HORIZONTAL: [(Direction, Face); 4] = [
     (Direction::North, Face::North),
@@ -77,16 +79,18 @@ pub(crate) fn tick_id(id: &str) -> Option<&'static str> {
         WALL_TORCH | "redstone_wall_torch" => Some(WALL_TORCH),
         REPEATER | "repeater" => Some(REPEATER),
         COMPARATOR | "comparator" => Some(COMPARATOR),
+        STONE_BUTTON | "stone_button" => Some(STONE_BUTTON),
         _ => None,
     }
 }
 
-pub(crate) fn powered_lever(state: u32) -> bool {
-    block_states().name(state) == Some(LEVER) && property(state, "powered") == Some("true")
+pub(crate) fn powered_face_switch(state: u32) -> bool {
+    matches!(block_states().name(state), Some(LEVER | STONE_BUTTON))
+        && property(state, "powered") == Some("true")
 }
 
-/// `FaceAttachedHorizontalDirectionalBlock.getConnectedDirection`, from the support to the lever.
-fn connected_direction(state: u32) -> Option<Direction> {
+/// `FaceAttachedHorizontalDirectionalBlock.getConnectedDirection`, from the support to the attachment.
+pub(crate) fn connected_direction(state: u32) -> Option<Direction> {
     match property(state, "face")? {
         "floor" => Some(Direction::Up),
         "ceiling" => Some(Direction::Down),
@@ -163,19 +167,35 @@ fn saved_comparator_output(tag: Option<&Compound>) -> usize {
 
 impl World {
     pub(crate) fn toggle_lever(&mut self, pos: BlockPos, state: u32) {
-        let powered = if powered_lever(state) {
-            "false"
-        } else {
-            "true"
-        };
-        let state = with(state, &[("powered", powered)]);
-        if self.set_block(pos, state, UPDATE_ALL, UPDATE_LIMIT) {
-            self.update_lever_neighbors(pos, state);
+        self.set_face_switch_power(pos, state, !powered_face_switch(state));
+    }
+
+    pub(crate) fn press_stone_button(&mut self, pos: BlockPos, state: u32) {
+        if !powered_face_switch(state) && self.set_face_switch_power(pos, state, true) {
+            self.schedule_redstone(STONE_BUTTON, pos, STONE_BUTTON_PULSE, NORMAL);
         }
     }
 
-    /// `LeverBlock.updateNeighbours` after pulling or removing a powered lever.
-    pub(crate) fn update_lever_neighbors(&mut self, pos: BlockPos, state: u32) {
+    pub(crate) fn tick_stone_button(&mut self, pos: BlockPos, state: u32) {
+        if powered_face_switch(state) {
+            self.set_face_switch_power(pos, state, false);
+        }
+    }
+
+    fn set_face_switch_power(&mut self, pos: BlockPos, state: u32, powered: bool) -> bool {
+        let state = with(
+            state,
+            &[("powered", if powered { "true" } else { "false" })],
+        );
+        let changed = self.set_block(pos, state, UPDATE_ALL, UPDATE_LIMIT);
+        if changed {
+            self.update_face_switch_neighbors(pos, state);
+        }
+        changed
+    }
+
+    /// Notify the neighbors of the switch and its support after a power change or removal.
+    pub(crate) fn update_face_switch_neighbors(&mut self, pos: BlockPos, state: u32) {
         if let Some(direction) = connected_direction(state) {
             self.update_neighbors_at(pos);
             self.update_neighbors_at(step(pos, direction.opposite()));
@@ -215,7 +235,7 @@ impl World {
                 }
             } else if matches!(
                 block_states().name(neighbor_state),
-                Some(WIRE | LEVER | TORCH | WALL_TORCH | REDSTONE_BLOCK)
+                Some(WIRE | LEVER | STONE_BUTTON | TORCH | WALL_TORCH | REDSTONE_BLOCK)
             ) || (is_diode(block_states().name(neighbor_state)) && {
                 let facing = diode_input_direction(neighbor_state);
                 facing == direction || facing == direction.opposite()
@@ -516,7 +536,7 @@ impl World {
                 continue;
             };
             let to = direction.opposite();
-            let weak = if powered_lever(state)
+            let weak = if powered_face_switch(state)
                 || torch_outputs(state, to)
                 || block_states().name(state) == Some(REDSTONE_BLOCK)
             {
@@ -565,7 +585,7 @@ impl World {
         to: Direction,
         include_wire: bool,
     ) -> usize {
-        if (powered_lever(state) && connected_direction(state) == Some(to.opposite()))
+        if (powered_face_switch(state) && connected_direction(state) == Some(to.opposite()))
             || (to == Direction::Up && torch_outputs(state, to))
         {
             15

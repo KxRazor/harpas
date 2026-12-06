@@ -1276,6 +1276,16 @@ impl World {
     /// distance; until it exists, that is every chunk in a player's view.
     pub fn tick_scheduled(&mut self) {
         self.game_time += 1;
+        // The save stores relative delays, so a waiting tick changes the chunk even before it fires.
+        for pos in self
+            .block_ticks
+            .pending_chunks()
+            .chain(self.fluid_ticks.pending_chunks())
+        {
+            if self.wanted_set.contains(&pos) {
+                self.changes.entry(pos).or_default().terrain_changed();
+            }
+        }
         let blocks = self.block_ticks.collect(self.game_time, |pos| {
             self.wanted_set.contains(&pos)
                 && matches!(self.chunks.get(&pos), Some(ChunkState::Loaded(_)))
@@ -1298,6 +1308,7 @@ impl World {
                     crate::redstone::LAMP => self.tick_lamp(tick.pos, state),
                     crate::redstone::REPEATER => self.tick_repeater(tick.pos, state),
                     crate::redstone::COMPARATOR => self.tick_comparator(tick.pos, state),
+                    crate::redstone::STONE_BUTTON => self.tick_stone_button(tick.pos, state),
                     crate::redstone::TORCH | crate::redstone::WALL_TORCH => {
                         self.tick_torch(tick.pos, state, tick.kind);
                     }
@@ -5217,6 +5228,137 @@ mod tests {
             reopened.block_state(side),
             Some(states.state("minecraft:water", [("level", "1")]).unwrap().0)
         );
+    }
+
+    #[test]
+    fn stone_button_placement_and_pulse_survive_reload() {
+        use crate::inventory::{HOTBAR, ItemStack};
+        use crate::redstone::{LAMP, STONE_BUTTON, WIRE};
+        use harpas_core::block_behavior::Face;
+        use harpas_core::item::items;
+
+        let at = |x, y, z| BlockPos { x, y, z };
+        let button = at(8, -51, 10);
+        let floor = at(8, -52, 10);
+        let wall = at(6, -51, 9);
+        let ceiling = at(10, -49, 9);
+        let direct_lamp = at(9, -51, 10);
+        let relayed_lamp = at(9, -52, 10);
+        let dust = at(7, -51, 10);
+        let chunk = button.chunk();
+        let folder = Folder::new();
+        save(&folder, &[(chunk, DATA_VERSION)]);
+        let mut world = World::open(&folder.0, BIOMES).unwrap();
+        load_chunks(&mut world, &[chunk]);
+        let state = |name, properties: &[(&str, &str)]| {
+            block_states()
+                .state(name, properties.iter().copied())
+                .unwrap()
+                .0
+        };
+        let air = state("minecraft:air", &[]);
+        let stone = state("minecraft:stone", &[]);
+        for pos in [floor, wall, ceiling, at(7, -52, 10)] {
+            world.set_block_state(pos, stone);
+        }
+        for pos in [button, at(7, -51, 9), at(10, -50, 9), at(8, -50, 10), dust] {
+            world.set_block_state(pos, air);
+        }
+        for lamp in [direct_lamp, relayed_lamp] {
+            world
+                .set_block_state(lamp, state(LAMP, &[("lit", "false")]))
+                .unwrap();
+        }
+
+        let (output, _received) = crate::player::output_channel();
+        let mut game = Game {
+            pending: Vec::new(),
+            players: Vec::new(),
+            online_players: Arc::new(std::sync::atomic::AtomicU32::new(0)),
+            world: Some(world),
+            viewers: Vec::new(),
+            stop: None,
+        };
+        game.join(1, profile(), (2, 2), false, output, None);
+        let player = &mut game.players[0];
+        player.awaiting_teleport = None;
+        player.player.position = crate::player::Position {
+            x: 8.5,
+            y: -51.0,
+            z: 8.5,
+            ..Default::default()
+        };
+        player.inventory.slots[HOTBAR] = ItemStack {
+            item: items().id(STONE_BUTTON).unwrap(),
+            count: 3,
+            components: Default::default(),
+        };
+        for (sequence, support, face, pos, attachment, facing) in [
+            (1, floor, Face::Up, button, "floor", "south"),
+            (2, wall, Face::East, at(7, -51, 9), "wall", "east"),
+            (3, ceiling, Face::Down, at(10, -50, 9), "ceiling", "south"),
+        ] {
+            game.use_item_on(0, false, support, face, [0.5; 3], sequence);
+            assert_eq!(
+                game.world.as_ref().unwrap().block_state(pos),
+                Some(state(
+                    STONE_BUTTON,
+                    &[
+                        ("face", attachment),
+                        ("facing", facing),
+                        ("powered", "false")
+                    ]
+                )),
+            );
+        }
+        assert!(game.world.as_mut().unwrap().set_block(
+            dust,
+            state(WIRE, &[]),
+            neighbor::UPDATE_ALL,
+            neighbor::UPDATE_LIMIT,
+        ));
+        game.use_item_on(0, false, button, Face::Up, [0.5; 3], 4);
+        let check = |world: &World, elapsed| {
+            let powered = if elapsed < 20 { "true" } else { "false" };
+            let lit = if elapsed < 24 { "true" } else { "false" };
+            let power = if elapsed < 20 { "15" } else { "0" };
+            assert_eq!(
+                world.block_state(button),
+                Some(state(
+                    STONE_BUTTON,
+                    &[("face", "floor"), ("facing", "south"), ("powered", powered)]
+                )),
+            );
+            for lamp in [direct_lamp, relayed_lamp] {
+                assert_eq!(world.block_state(lamp), Some(state(LAMP, &[("lit", lit)])));
+            }
+            assert_eq!(
+                crate::place::property(world.block_state(dust).unwrap(), "power"),
+                Some(power)
+            );
+            assert_eq!(world.block_state(at(8, -50, 10)), Some(air));
+        };
+        for elapsed in 0..=8 {
+            let world = game.world.as_mut().unwrap();
+            check(world, elapsed);
+            if elapsed < 8 {
+                world.tick_scheduled();
+            }
+        }
+        game.use_item_on(0, false, button, Face::Up, [0.5; 3], 5);
+        let mut world = game.world.take().unwrap();
+        world.flush().unwrap();
+        drop(world);
+        let mut world = World::open(&folder.0, BIOMES).unwrap();
+        load_chunks(&mut world, &[chunk]);
+        for elapsed in 8..=24 {
+            check(&world, elapsed);
+            if elapsed < 24 {
+                world.tick_scheduled();
+            }
+        }
+        assert!(world.set_block(wall, air, neighbor::UPDATE_ALL, neighbor::UPDATE_LIMIT));
+        assert_eq!(world.block_state(at(7, -51, 9)), Some(air));
     }
 
     #[test]

@@ -458,7 +458,9 @@ as shown by the parity report.
         are compared with vanilla (`stone_button_parity`).
   - [x] Stone pressure plates power redstone when a player or a supported mob stands on them.
         Pig activation, dropped items, the 20-tick occupancy check and the saved delay across a chunk reload
-        are compared with vanilla (`stone_pressure_plate_parity`).
+        are compared with vanilla (`pressure_plate_parity`).
+  - [x] Wooden pressure plates also detect dropped items. Item activation, the 20-tick recheck and
+        release after reloading a pending tick are compared with vanilla (`pressure_plate_parity`).
 - [ ] Items and data components, inventories and containers, crafting and smelting, loot tables.
   - [x] The item registry, item stacks, and the player's inventory menu in Creative, with its changes sent to
         the client.

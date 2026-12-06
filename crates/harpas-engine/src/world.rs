@@ -1313,13 +1313,10 @@ impl World {
                     crate::redstone::REPEATER => self.tick_repeater(tick.pos, state),
                     crate::redstone::COMPARATOR => self.tick_comparator(tick.pos, state),
                     crate::redstone::STONE_BUTTON => self.tick_stone_button(tick.pos, state),
-                    crate::redstone::STONE_PRESSURE_PLATE => {
-                        self.tick_pressure_plate(tick.pos, state, players);
-                    }
                     crate::redstone::TORCH | crate::redstone::WALL_TORCH => {
                         self.tick_torch(tick.pos, state, tick.kind);
                     }
-                    _ => unreachable!("unsupported scheduled block: {}", tick.kind),
+                    plate => self.tick_pressure_plate(tick.pos, state, plate, players),
                 }
             }
         }
@@ -5492,6 +5489,53 @@ mod tests {
         assert_eq!(world.block_state(plate), state("true"));
         assert!(world.set_block(floor, air, neighbor::UPDATE_ALL, neighbor::UPDATE_LIMIT));
         assert_eq!(world.block_state(plate), Some(air));
+    }
+
+    #[test]
+    fn wooden_pressure_plate_rechecks_a_dropped_item() {
+        use crate::neighbor::{UPDATE_ALL, UPDATE_LIMIT};
+
+        let plate = BlockPos { x: 8, y: -51, z: 8 };
+        let folder = Folder::new();
+        save(&folder, &[(plate.chunk(), DATA_VERSION)]);
+        let mut world = World::open(&folder.0, BIOMES).unwrap();
+        load_chunks(&mut world, &[plate.chunk()]);
+        let states = block_states();
+        let name = "minecraft:warped_pressure_plate";
+        let off = states.default_state(name).unwrap();
+        let on = states.state(name, [("powered", "true")]).unwrap().0;
+        world.set_block_state(plate, off).unwrap();
+        let item = world.add_item(
+            1,
+            [8.5, -51.0, 8.5],
+            [0.0; 3],
+            ItemEntity::new(item_stack(1)),
+        );
+        world.tick_entities(&[]);
+        assert_eq!(world.block_state(plate), Some(on));
+        for _ in 0..20 {
+            world.tick_scheduled();
+        }
+        assert_eq!(world.block_state(plate), Some(on));
+
+        world.entities.remove(item);
+        for _ in 0..19 {
+            world.tick_scheduled();
+        }
+        assert_eq!(world.block_state(plate), Some(on));
+        world.tick_scheduled();
+        assert_eq!(world.block_state(plate), Some(off));
+
+        world.set_block(
+            BlockPos { y: -52, ..plate },
+            states.default_state("minecraft:air").unwrap(),
+            UPDATE_ALL,
+            UPDATE_LIMIT,
+        );
+        assert_eq!(
+            world.block_state(plate),
+            states.default_state("minecraft:air")
+        );
     }
 
     #[test]

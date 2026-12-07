@@ -472,6 +472,9 @@ as shown by the parity report.
   - [x] Iron trapdoors take their orientation, half and initial power from placement and open and close with
         redstone. Java client placement, clicks, and lever and pressure plate signals across chunk borders
         are compared with vanilla (`iron_trapdoor_parity`).
+  - [x] Iron doors place both halves with the same facing, hinge and initial power. Power at either height
+        opens them. Java placement, clicks and removal of a half or its support are compared with vanilla
+        (`iron_door_parity`).
 - [ ] Items and data components, inventories and containers, crafting and smelting, loot tables.
   - [x] The item registry, item stacks, and the player's inventory menu in Creative, with its changes sent to
         the client.

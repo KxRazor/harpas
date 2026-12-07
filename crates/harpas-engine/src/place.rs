@@ -28,7 +28,8 @@ use crate::inventory::{self, ItemStack};
 use crate::item_data::ItemCodec;
 use crate::neighbor::step;
 use crate::redstone::{
-    self, COMPARATOR, IRON_TRAPDOOR, LAMP, LEVER, OBSERVER, REPEATER, TORCH, WALL_TORCH, WIRE,
+    self, COMPARATOR, IRON_DOOR, IRON_TRAPDOOR, LAMP, LEVER, OBSERVER, REPEATER, TORCH, WALL_TORCH,
+    WIRE,
 };
 use crate::world::World;
 use crate::{Game, neighbor, player};
@@ -419,6 +420,9 @@ impl Game {
         if !can_place {
             return Placed::No;
         }
+        if block_states().name(block) == Some(IRON_DOOR) {
+            return self.place_iron_door(block, &context);
+        }
         let Some(state) = self.placement_state(block, &context) else {
             return Placed::No;
         };
@@ -442,6 +446,78 @@ impl Game {
                 _ => {}
             }
         }
+        Placed::Yes
+    }
+
+    fn place_iron_door(&mut self, block: u32, context: &Context) -> Placed {
+        let pos = context.pos;
+        let above = step(pos, Direction::Up);
+        let world = self.world.as_ref().unwrap();
+        let behavior = block_behavior();
+        if !world
+            .block_state(step(pos, Direction::Down))
+            .is_some_and(|below| behavior.is_face_sturdy(below, Face::Up))
+            || !world
+                .block_state(above)
+                .is_some_and(|old| behavior.can_be_replaced(old))
+        {
+            return Placed::No;
+        }
+        let right = context.facing.clockwise();
+        let left_pos = step(pos, right.opposite());
+        let right_pos = step(pos, right);
+        let obstructed = |pos| {
+            i32::from(behavior.is_collision_shape_full(self.block_at(pos)))
+                + i32::from(
+                    behavior.is_collision_shape_full(self.block_at(step(pos, Direction::Up))),
+                )
+        };
+        let lower_door = |pos| {
+            let state = self.block_at(pos);
+            block_states().name(state) == Some(IRON_DOOR)
+                && property(state, "half") == Some("lower")
+        };
+        let balance = obstructed(right_pos) - obstructed(left_pos);
+        let (left_door, right_door) = (lower_door(left_pos), lower_door(right_pos));
+        let hinge = if (left_door && !right_door) || balance > 0 {
+            "right"
+        } else if (right_door && !left_door) || balance < 0 {
+            "left"
+        } else {
+            let [x, _, z] = right.offset();
+            let side = (context.location[0] - f64::from(pos.x) - 0.5) * f64::from(x)
+                + (context.location[2] - f64::from(pos.z) - 0.5) * f64::from(z);
+            if side > 0.0 { "right" } else { "left" }
+        };
+        let powered = world.door_signal(pos, above) == Some(true);
+        let powered = if powered { "true" } else { "false" };
+        let lower = with(
+            block,
+            &[
+                ("half", "lower"),
+                ("facing", context.facing.name()),
+                ("hinge", hinge),
+                ("open", powered),
+                ("powered", powered),
+            ],
+        );
+        let upper = with(lower, &[("half", "upper")]);
+        if !self.unobstructed(lower, pos) || !self.unobstructed(upper, above) {
+            return Placed::No;
+        }
+        let Some(crate::world::ChunkState::Loaded(chunk)) = world.chunk(pos.chunk()) else {
+            return Placed::No;
+        };
+        if block::section_at(chunk, above)
+            .is_some_and(|section| !section.can_store_block_state(upper))
+        {
+            return Placed::No;
+        }
+        let world = self.world.as_mut().unwrap();
+        if !world.set_block(pos, lower, neighbor::UPDATE_ALL, neighbor::UPDATE_LIMIT) {
+            return Placed::No;
+        }
+        world.set_block(above, upper, neighbor::UPDATE_ALL, neighbor::UPDATE_LIMIT);
         Placed::Yes
     }
 

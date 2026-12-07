@@ -1635,12 +1635,13 @@ impl Game {
         } else {
             None
         };
-        match world.try_set_block(
-            pos,
-            block::removed(state),
-            neighbor::UPDATE_ALL,
-            neighbor::UPDATE_LIMIT,
-        ) {
+        let mut flags = neighbor::UPDATE_ALL;
+        if player.player.profile.game_mode == player::GameMode::Creative
+            && harpas_core::block::block_states().name(state) == Some(redstone::IRON_DOOR)
+        {
+            flags |= neighbor::UPDATE_SUPPRESS_DROPS;
+        }
+        match world.try_set_block(pos, block::removed(state), flags, neighbor::UPDATE_LIMIT) {
             Ok(true) => {}
             Ok(false) => return false,
             Err(error) => {

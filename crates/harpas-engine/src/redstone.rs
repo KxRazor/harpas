@@ -26,6 +26,7 @@ pub(crate) const STONE_PRESSURE_PLATE: &str = "minecraft:stone_pressure_plate";
 const LIGHT_WEIGHTED_PRESSURE_PLATE: &str = "minecraft:light_weighted_pressure_plate";
 const HEAVY_WEIGHTED_PRESSURE_PLATE: &str = "minecraft:heavy_weighted_pressure_plate";
 pub(crate) const LAMP: &str = "minecraft:redstone_lamp";
+pub(crate) const IRON_DOOR: &str = "minecraft:iron_door";
 pub(crate) const IRON_TRAPDOOR: &str = "minecraft:iron_trapdoor";
 pub(crate) const WIRE: &str = "minecraft:redstone_wire";
 pub(crate) const TORCH: &str = "minecraft:redstone_torch";
@@ -601,7 +602,15 @@ impl World {
         let reacts_to_signal = |state| {
             matches!(
                 block_states().name(state),
-                Some(WIRE | LAMP | IRON_TRAPDOOR | TORCH | WALL_TORCH | REPEATER | COMPARATOR)
+                Some(
+                    WIRE | LAMP
+                        | IRON_DOOR
+                        | IRON_TRAPDOOR
+                        | TORCH
+                        | WALL_TORCH
+                        | REPEATER
+                        | COMPARATOR
+                )
             )
         };
         let mut positions = Vec::new();
@@ -650,6 +659,7 @@ impl World {
                     }
                 }
                 Some(LAMP) => self.update_lamp(pos, state),
+                Some(IRON_DOOR) => self.update_iron_door(pos, state),
                 Some(IRON_TRAPDOOR) => self.update_iron_trapdoor(pos, state),
                 Some(COMPARATOR) => self.comparator_neighbor_changed(pos, state),
                 Some(REPEATER) => {
@@ -820,6 +830,36 @@ impl World {
         {
             self.schedule_fluid_tick(pos, FluidType::Water, FluidType::Water.tick_delay());
         }
+    }
+
+    pub(crate) fn door_signal(&self, first: BlockPos, second: BlockPos) -> Option<bool> {
+        match (self.has_signal(first, true), self.has_signal(second, true)) {
+            (Some(true), _) | (_, Some(true)) => Some(true),
+            (Some(false), Some(false)) => Some(false),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn update_iron_door(&mut self, pos: BlockPos, state: u32) {
+        let direction = if property(state, "half") == Some("lower") {
+            Direction::Up
+        } else {
+            Direction::Down
+        };
+        let Some(powered) = self.door_signal(pos, step(pos, direction)) else {
+            return;
+        };
+        let powered = if powered { "true" } else { "false" };
+        if property(state, "powered") == Some(powered) {
+            return;
+        }
+        // The vertical shape update copies this state to the other half.
+        self.set_block(
+            pos,
+            with(state, &[("powered", powered), ("open", powered)]),
+            UPDATE_CLIENTS,
+            UPDATE_LIMIT,
+        );
     }
 
     pub(crate) fn update_lamp(&mut self, pos: BlockPos, state: u32) {

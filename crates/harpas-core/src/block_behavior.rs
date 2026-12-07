@@ -312,6 +312,11 @@ impl BlockBehavior {
             .is_some_and(|&shape| self.shape_faces[shape as usize] & (1 << face as u8) != 0)
     }
 
+    /// Whether the state's collision shape fills exactly one block.
+    pub fn is_collision_shape_full(&self, id: u32) -> bool {
+        self.collision_shape(id) == [FULL_BLOCK]
+    }
+
     /// Whether the state's support shape covers the center of a face (`isFaceSturdy` with `SupportType.CENTER`,
     /// as `Block.canSupportCenter` asks): the middle 2/16 square of the top or bottom, or the middle 2/16 strip
     /// of a side from the bottom to 10/16 up.

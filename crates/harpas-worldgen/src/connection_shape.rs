@@ -314,7 +314,7 @@ impl Connections {
                     && lower == (direction == Direction::Up)
                 {
                     let other_half =
-                        name(neighbor).ends_with("_door") && property(neighbor, "half") != half;
+                        name(neighbor) == name(state) && property(neighbor, "half") != half;
                     return if other_half {
                         with_property(neighbor, "half", half.unwrap_or("lower"))
                     } else {

@@ -1,0 +1,1 @@
+- Place two-block iron doors and open or close both halves with redstone power.

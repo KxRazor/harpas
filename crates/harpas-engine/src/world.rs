@@ -6300,6 +6300,37 @@ mod tests {
         }
         game.players[0].player.position.pitch = 0.0;
 
+        // A floor-placed iron trapdoor faces the player and holds a water source.
+        let trapdoor = at(10, -51, 7);
+        game.world
+            .as_mut()
+            .unwrap()
+            .set_block_state(trapdoor, state("minecraft:water", &[("level", "0")]));
+        place(
+            &mut game,
+            "minecraft:iron_trapdoor",
+            at(10, -52, 7),
+            Face::Up,
+            top,
+        );
+        assert_eq!(
+            block(&game, trapdoor),
+            state(
+                "minecraft:iron_trapdoor",
+                &[
+                    ("facing", "north"),
+                    ("half", "bottom"),
+                    ("open", "false"),
+                    ("powered", "false"),
+                    ("waterlogged", "true"),
+                ],
+            )
+        );
+        game.world
+            .as_mut()
+            .unwrap()
+            .set_block_state(trapdoor, state("minecraft:air", &[]));
+
         for _ in 0..4 {
             number += 1;
             tick(&mut game, number);

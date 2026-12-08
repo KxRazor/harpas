@@ -72,3 +72,27 @@ python3 -c 'import json
 for i in json.load(open("items.json")):
     print(i["name"] if i["stackSize"] == 64 else "%s %d" % (i["name"], i["stackSize"]))' > items-26.1.txt
 ```
+
+`instruments-26.1.txt` gives the note block instrument of the blocks that do not play the harp: each line is an
+instrument, then the blocks that set it (`BlockBehaviour.Properties.instrument`), in registry order. minecraft-data
+does not have it, so it is read from vanilla's server with a class run against the jar's own classes and libraries,
+after extracting `META-INF/versions/26.1/server-26.1.jar` and `META-INF/libraries` from `server.jar`:
+
+```java
+public class Dump {
+  public static void main(String[] args) {
+    net.minecraft.SharedConstants.tryDetectVersion();
+    net.minecraft.server.Bootstrap.bootStrap();
+    var blocks = net.minecraft.core.registries.BuiltInRegistries.BLOCK;
+    for (var block : blocks) {
+      System.out.println(blocks.getKey(block).getPath() + " " + block.defaultBlockState().instrument().getSerializedName());
+    }
+  }
+}
+```
+
+```sh
+java -cp "$(find META-INF -name '*.jar' | tr '\n' :)" Dump.java | sed 's/.*\[STDOUT\]: //' |
+  awk '$2 != "harp" { if (!($2 in line)) order[n++] = $2; line[$2] = line[$2] " " $1 }
+       END { for (i = 0; i < n; i++) print order[i] line[order[i]] }' > instruments-26.1.txt
+```

@@ -26,6 +26,8 @@ struct Block {
     hardness: f32,
     /// Whether the block drops nothing unless broken with the right tool (`requiresCorrectToolForDrops`).
     requires_tool: bool,
+    /// The note block instrument the block sets (`BlockBehaviour.Properties.instrument`).
+    instrument: &'static str,
 }
 
 impl Block {
@@ -53,11 +55,16 @@ pub struct BlockStates {
 /// The block states of Java 26.1.
 pub fn block_states() -> &'static BlockStates {
     static STATES: OnceLock<BlockStates> = OnceLock::new();
-    STATES.get_or_init(|| BlockStates::parse(include_str!("../data/blocks-26.1.txt")))
+    STATES.get_or_init(|| {
+        BlockStates::parse(
+            include_str!("../data/blocks-26.1.txt"),
+            include_str!("../data/instruments-26.1.txt"),
+        )
+    })
 }
 
 impl BlockStates {
-    fn parse(text: &'static str) -> Self {
+    fn parse(text: &'static str, instruments: &'static str) -> Self {
         let mut blocks = Vec::new();
         let mut owners = Vec::new();
         for line in text.lines().filter(|line| !line.trim().is_empty()) {
@@ -90,6 +97,7 @@ impl BlockStates {
                 filter,
                 hardness,
                 requires_tool,
+                instrument: "harp",
             };
             owners.extend(std::iter::repeat_n(
                 blocks.len() as u16,
@@ -97,11 +105,18 @@ impl BlockStates {
             ));
             blocks.push(block);
         }
-        let by_name = blocks
+        let by_name: HashMap<_, _> = blocks
             .iter()
             .enumerate()
             .map(|(index, block)| (block.name.clone(), index))
             .collect();
+        for line in instruments.lines() {
+            let mut fields = line.split(' ');
+            let instrument = fields.next().expect("an instrument");
+            for name in fields {
+                blocks[by_name[&format!("minecraft:{name}")]].instrument = instrument;
+            }
+        }
         let mut states = Self {
             blocks,
             by_name,
@@ -357,6 +372,16 @@ impl BlockStates {
         Some((&block.name, properties))
     }
 
+    /// The index of the block of state `id` in the `minecraft:block` registry.
+    pub fn block_id(&self, id: u32) -> Option<u32> {
+        self.owners.get(id as usize).map(|&index| u32::from(index))
+    }
+
+    /// The note block instrument that state `id` gives a note block above or below it, such as `basedrum`.
+    pub fn instrument(&self, id: u32) -> &'static str {
+        self.block(id).map_or("harp", |block| block.instrument)
+    }
+
     /// Whether state `id` is air: `air`, `cave_air` or `void_air`.
     pub fn is_air(&self, id: u32) -> bool {
         self.properties(id).is_some_and(|(name, _)| {
@@ -371,6 +396,19 @@ impl BlockStates {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn blocks_have_vanillas_instruments_and_registry_ids() {
+        let states = block_states();
+        let instrument = |name| states.instrument(states.default_state(name).unwrap());
+        assert_eq!(instrument("minecraft:stone"), "basedrum");
+        assert_eq!(instrument("minecraft:oak_planks"), "bass");
+        assert_eq!(instrument("minecraft:glass"), "hat");
+        assert_eq!(instrument("minecraft:zombie_head"), "zombie");
+        assert_eq!(instrument("minecraft:air"), "harp");
+        let note_block = states.default_state("minecraft:note_block").unwrap();
+        assert_eq!(states.block_id(note_block), Some(109));
+    }
 
     #[test]
     fn blocks_have_vanillas_hardness_and_tool_requirement() {

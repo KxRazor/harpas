@@ -27,6 +27,7 @@ use crate::furnace::{FURNACE, Furnace};
 use crate::inventory::{self, ItemStack};
 use crate::item_data::ItemCodec;
 use crate::neighbor::step;
+use crate::note_block::NOTE_BLOCK;
 use crate::redstone::{
     self, COMPARATOR, IRON_DOOR, IRON_TRAPDOOR, LAMP, LEVER, OBSERVER, REPEATER, TORCH, WALL_TORCH,
     WIRE,
@@ -305,7 +306,23 @@ impl Game {
         let has_item = !player.inventory.slots[player.inventory.hand_slot(false)].is_empty()
             || !player.inventory.slots[player.inventory.hand_slot(true)].is_empty();
         let secondary = player.secondary_use && has_item;
-        if !secondary {
+        // `NoteBlock.useItemOn` passes a head placed on top (`#note_block_top_instruments`) to the item.
+        let head_on_top = face == Face::Up
+            && items()
+                .name(player.inventory.slots[player.inventory.hand_slot(off_hand)].item)
+                .is_some_and(|item| {
+                    matches!(
+                        item.strip_prefix("minecraft:").unwrap_or(item),
+                        "zombie_head"
+                            | "skeleton_skull"
+                            | "creeper_head"
+                            | "dragon_head"
+                            | "wither_skeleton_skull"
+                            | "piglin_head"
+                            | "player_head"
+                    )
+                });
+        if !secondary && !(head_on_top && block_states().name(clicked) == Some(NOTE_BLOCK)) {
             match block_states().name(clicked) {
                 Some(LEVER) => {
                     if let Some(world) = &mut self.world {
@@ -331,6 +348,12 @@ impl Game {
                 Some(REPEATER) if mode != player::GameMode::Adventure => {
                     if let Some(world) = &mut self.world {
                         world.cycle_repeater_delay(hit, clicked);
+                    }
+                    return Placed::No;
+                }
+                Some(NOTE_BLOCK) => {
+                    if let Some(world) = &mut self.world {
+                        world.tune_note_block(hit, clicked);
                     }
                     return Placed::No;
                 }
@@ -541,6 +564,13 @@ impl Game {
                         Some(with(wall, &[("facing", support.opposite().name())]))
                     }
                 });
+        }
+        if name == NOTE_BLOCK {
+            return Some(
+                self.world
+                    .as_ref()?
+                    .note_block_instrument(context.pos, block),
+            );
         }
         if name == OBSERVER {
             return Some(with(

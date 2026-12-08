@@ -96,6 +96,12 @@ impl Server {
         }
     }
 
+    /// The output read so far.
+    #[allow(dead_code)]
+    pub fn log(&self) -> &str {
+        &self.log
+    }
+
     pub fn wait_for(&mut self, text: &str) {
         self.wait_for_any(&[text]);
     }

@@ -48,8 +48,47 @@ fn give_log(dir: &Path) {
     harpas_anvil::write_player(&dir.join("world"), offline_uuid("Crafter"), &data).unwrap();
 }
 
-/// Moves the log from the hotbar into the inventory's crafting grid and shift-clicks the result.
-fn craft(port: u16) {
+/// The item names and counts in the crafting result slot, the grid slot and the first hotbar slot, as the server sent
+/// them.
+type Slots = [(Option<String>, i32); 3];
+
+/// Waits for the reply to `list`, which the server sends after handling every earlier packet, and returns the slots
+/// the server sent for the player's inventory until then.
+fn sync(client: &mut Client, slots: &mut Slots) -> Slots {
+    let set = |slots: &mut Slots, index: usize, item: &play::ItemStack| {
+        if let Some(entry) = [0, 1, 36].iter().position(|&slot| slot == index) {
+            slots[entry] = (
+                (item.count > 0).then(|| items().name(item.item as u32).unwrap().to_owned()),
+                item.count,
+            );
+        }
+    };
+    client.send_command("list");
+    client.matching("list reply", |packet| match packet {
+        Packet::SetContainerContent(content) if content.window_id == 0 => {
+            for (index, item) in content.slots.iter().enumerate() {
+                set(slots, index, item);
+            }
+            None
+        }
+        Packet::SetContainerSlot(update) if update.window_id == 0 => {
+            set(slots, update.slot as usize, &update.item);
+            None
+        }
+        Packet::SystemChatMessage(reply)
+            if matches!(&reply.content, codec::Nbt::Compound(text)
+                if text.get("translate") == Some(&codec::Nbt::from("commands.list.players"))) =>
+        {
+            Some(())
+        }
+        _ => None,
+    });
+    slots.clone()
+}
+
+/// Moves the log from the hotbar into the inventory's crafting grid and shift-clicks the result, returning the slots
+/// the server sent after each click.
+fn craft(port: u16) -> Vec<Slots> {
     let mut client = Client::join(port, "Crafter");
     let teleport_id = client.matching("initial position", |packet| match packet {
         Packet::SynchronizePlayerPosition(pos) => Some(pos.teleport_id),
@@ -60,6 +99,8 @@ fn craft(port: u16) {
         play::serverbound::ConfirmTeleportation { teleport_id },
     );
     play_packet(&mut client, play::serverbound::PlayerLoaded);
+    let mut slots = Slots::default();
+    let mut seen = vec![sync(&mut client, &mut slots)];
     let log = play::HashedStack {
         item: items().id("minecraft:oak_log").unwrap() as i32,
         count: 1,
@@ -85,18 +126,9 @@ fn craft(port: u16) {
                 carried,
             },
         );
+        seen.push(sync(&mut client, &mut slots));
     }
-    // The clicks are handled in order, so the reply to a later command means they were.
-    client.send_command("list");
-    client.matching("list reply", |packet| match packet {
-        Packet::SystemChatMessage(reply)
-            if matches!(&reply.content, codec::Nbt::Compound(text)
-                if text.get("translate") == Some(&codec::Nbt::from("commands.list.players"))) =>
-        {
-            Some(())
-        }
-        _ => None,
-    });
+    seen
 }
 
 fn saved_inventory(dir: &Path) -> Nbt {
@@ -144,16 +176,18 @@ fn disable(dir: &Path) {
     harpas_anvil::write_level(&world, &level).unwrap();
 }
 
-fn assert_crafted(inventory: &Nbt, id: &str, count: i32) {
+fn assert_crafted(inventory: &Nbt, id: &str, count: i32, context: &str) {
     let Nbt::List(List::Compound(items)) = inventory else {
-        panic!("unexpected inventory {inventory:?}");
+        panic!("unexpected inventory {inventory:?}\n{context}");
     };
-    assert_eq!(items.len(), 1, "{inventory:?}");
-    assert_eq!(items[0].get("id"), Some(&Nbt::from(id)), "{inventory:?}");
+    let found = items
+        .iter()
+        .map(|item| (item.get("id").cloned(), item.get("count").cloned()))
+        .collect::<Vec<_>>();
     assert_eq!(
-        items[0].get("count"),
-        Some(&Nbt::Int(count)),
-        "{inventory:?}"
+        found,
+        [(Some(Nbt::from(id)), Some(Nbt::Int(count)))],
+        "{inventory:?}\n{context}"
     );
 }
 
@@ -173,7 +207,8 @@ fn datapack_recipe_override_matches_vanilla() {
     }
 
     // Vanilla loads the new world pack automatically, and its recipe replaces vanilla's oak planks.
-    craft(port);
+    let crafted = craft(port);
+    let log = reference.log().to_owned();
     stop(&mut reference);
     let enabled = packs(&vanilla).0;
     assert_eq!(
@@ -181,9 +216,14 @@ fn datapack_recipe_override_matches_vanilla() {
         Nbt::List(List::String(vec!["vanilla".into(), PACK.into()]))
     );
     let expected = saved_inventory(&vanilla);
-    assert_crafted(&expected, "minecraft:diamond", 2);
+    assert_crafted(
+        &expected,
+        "minecraft:diamond",
+        2,
+        &format!("{crafted:?}\n{log}"),
+    );
     let mut server = start_flat_harpas(&jar, &vanilla, &harpas);
-    craft(other);
+    assert_eq!(craft(other), crafted);
     stop(&mut server);
     assert_eq!(saved_inventory(&harpas), expected);
 
@@ -193,13 +233,19 @@ fn datapack_recipe_override_matches_vanilla() {
         give_log(dir);
     }
     let mut reference = start_flat_vanilla(&jar, &vanilla, false);
-    craft(port);
+    let crafted = craft(port);
+    let log = reference.log().to_owned();
     stop(&mut reference);
     let expected = saved_inventory(&vanilla);
-    assert_crafted(&expected, "minecraft:oak_planks", 4);
+    assert_crafted(
+        &expected,
+        "minecraft:oak_planks",
+        4,
+        &format!("{crafted:?}\n{log}"),
+    );
     let mut server = Server::start(OsStr::new(env!("CARGO_BIN_EXE_harpas")), &[], &harpas);
     server.wait_for("Done (");
-    craft(other);
+    assert_eq!(craft(other), crafted);
     stop(&mut server);
     assert_eq!(saved_inventory(&harpas), expected);
     assert_eq!(packs(&harpas), packs(&vanilla));

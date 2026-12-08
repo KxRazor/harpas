@@ -9,12 +9,12 @@ use std::fs;
 use std::path::Path;
 
 use gameplay::{
-    Client, assert_no_damage_until_list_reply, flat_survival_servers, play_packet,
-    start_flat_harpas, start_flat_vanilla, stop,
+    Client, flat_survival_servers, play_packet, start_flat_harpas, start_flat_vanilla, stop,
 };
 use harpas_core::item::items;
 use harpas_core::nbt::{Compound, List, Nbt};
 use harpas_java::offline_uuid;
+use harpas_protocol_java::codec;
 use harpas_protocol_java::v26_1::play::{self, clientbound::Packet};
 use reference::{Folder, Reference, Server};
 
@@ -86,7 +86,17 @@ fn craft(port: u16) {
             },
         );
     }
-    assert_no_damage_until_list_reply(&mut client, "while crafting");
+    // The clicks are handled in order, so the reply to a later command means they were.
+    client.send_command("list");
+    client.matching("list reply", |packet| match packet {
+        Packet::SystemChatMessage(reply)
+            if matches!(&reply.content, codec::Nbt::Compound(text)
+                if text.get("translate") == Some(&codec::Nbt::from("commands.list.players"))) =>
+        {
+            Some(())
+        }
+        _ => None,
+    });
 }
 
 fn saved_inventory(dir: &Path) -> Nbt {

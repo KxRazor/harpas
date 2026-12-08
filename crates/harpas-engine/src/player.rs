@@ -806,6 +806,28 @@ pub enum Output {
         /// The event's data, such as the broken block's state.
         data: i32,
     },
+    /// Run a block event on the client, such as a note block's particle (`ClientboundBlockEventPacket`).
+    BlockEvent {
+        /// The block.
+        position: BlockPos,
+        /// Its index in the `minecraft:block` registry.
+        block: u32,
+        /// The event type.
+        a: u8,
+        /// The event's parameter.
+        b: u8,
+    },
+    /// Play a note block's note at its center, with volume 3 (`NoteBlock.triggerEvent`).
+    NoteBlockSound {
+        /// The note block.
+        position: BlockPos,
+        /// Its instrument, such as `harp`.
+        instrument: &'static str,
+        /// The note's pitch.
+        pitch: f32,
+        /// Seed for the sound's variations.
+        seed: i64,
+    },
     /// Correct the player's position and wait for the corresponding confirmation.
     Teleport {
         /// Teleport ID to be acknowledged by the client.

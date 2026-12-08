@@ -507,6 +507,8 @@ pub struct World {
     pub(crate) updater: neighbor::Updater,
     /// World events played by block changes, for the logic thread to send.
     pub(crate) level_events: Vec<neighbor::LevelEvent>,
+    /// Block events waiting for the block events phase of the tick, each once, in the order queued.
+    pub(crate) block_events: std::collections::VecDeque<crate::note_block::BlockEvent>,
     /// The sections whose light changed when a lit chunk was lit again, for the logic thread to send.
     light_updates: Vec<(ChunkPos, Arc<Light>)>,
     /// The game time, read from `level.dat` (`Time`) and counted every tick.
@@ -732,6 +734,7 @@ impl World {
             shape_updates: None,
             updater: neighbor::Updater::default(),
             level_events: Vec::new(),
+            block_events: std::collections::VecDeque::new(),
             light_updates: Vec::new(),
             game_time,
             fluid_ticks: LevelTicks::default(),
@@ -2296,6 +2299,7 @@ mod tests {
             shape_updates: None,
             updater: neighbor::Updater::default(),
             level_events: Vec::new(),
+            block_events: std::collections::VecDeque::new(),
             light_updates: Vec::new(),
             game_time: 0,
             fluid_ticks: LevelTicks::default(),
@@ -5589,6 +5593,120 @@ mod tests {
             world.set_block(floor, air, UPDATE_ALL, UPDATE_LIMIT);
             assert_eq!(world.block_state(plate), Some(air));
         }
+    }
+
+    #[test]
+    fn note_blocks_take_instruments_and_queue_their_notes() {
+        use crate::neighbor::{UPDATE_ALL, UPDATE_LIMIT};
+
+        let note_block = BlockPos { x: 8, y: -51, z: 8 };
+        let below = BlockPos {
+            y: -52,
+            ..note_block
+        };
+        let above = BlockPos {
+            y: -50,
+            ..note_block
+        };
+        let lever = BlockPos { x: 9, ..note_block };
+        let folder = Folder::new();
+        save(&folder, &[(note_block.chunk(), DATA_VERSION)]);
+        let mut world = World::open(&folder.0, BIOMES).unwrap();
+        load_chunks(&mut world, &[note_block.chunk()]);
+        let states = block_states();
+        let block = |name: &str| states.default_state(name).unwrap();
+        let note = |instrument, note, powered| {
+            states
+                .state(
+                    "minecraft:note_block",
+                    [
+                        ("instrument", instrument),
+                        ("note", note),
+                        ("powered", powered),
+                    ],
+                )
+                .unwrap()
+                .0
+        };
+        let lever_state = |powered| {
+            states
+                .state(
+                    "minecraft:lever",
+                    [("face", "wall"), ("facing", "east"), ("powered", powered)],
+                )
+                .unwrap()
+                .0
+        };
+        // The test chunk is all stone.
+        world
+            .set_block_state(above, block("minecraft:air"))
+            .unwrap();
+        world
+            .set_block_state(note_block, block("minecraft:note_block"))
+            .unwrap();
+        world.set_block(below, block("minecraft:glass"), UPDATE_ALL, UPDATE_LIMIT);
+        assert_eq!(
+            world.block_state(note_block),
+            Some(note("hat", "0", "false"))
+        );
+        // A head above wins over the block below, and a head below plays the harp.
+        world.set_block(
+            above,
+            block("minecraft:zombie_head"),
+            UPDATE_ALL,
+            UPDATE_LIMIT,
+        );
+        assert_eq!(
+            world.block_state(note_block),
+            Some(note("zombie", "0", "false"))
+        );
+        world.set_block(above, block("minecraft:air"), UPDATE_ALL, UPDATE_LIMIT);
+        world.set_block(
+            below,
+            block("minecraft:creeper_head"),
+            UPDATE_ALL,
+            UPDATE_LIMIT,
+        );
+        assert_eq!(
+            world.block_state(note_block),
+            Some(note("harp", "0", "false"))
+        );
+
+        world.set_block_state(lever, lever_state("false")).unwrap();
+        world.toggle_lever(lever, lever_state("false"));
+        assert_eq!(
+            world.block_state(note_block),
+            Some(note("harp", "0", "true"))
+        );
+        assert_eq!(world.block_events.len(), 1);
+        // Tuning queues the same event again, which the queue keeps once.
+        world.tune_note_block(note_block, note("harp", "0", "true"));
+        assert_eq!(
+            world.block_state(note_block),
+            Some(note("harp", "1", "true"))
+        );
+        assert_eq!(world.block_events.len(), 1);
+        world.toggle_lever(lever, lever_state("true"));
+        assert_eq!(
+            world.block_state(note_block),
+            Some(note("harp", "1", "false"))
+        );
+        // An event in a chunk that does not tick waits for it.
+        world.wanted_set.clear();
+        world.run_block_events(&[]);
+        assert_eq!(world.block_events.len(), 1);
+        world.wanted_set.insert(note_block.chunk());
+        world.run_block_events(&[]);
+        assert!(world.block_events.is_empty());
+
+        // A block above silences a tunable instrument; the note still changes and wraps after 24.
+        world.set_block(above, block("minecraft:stone"), UPDATE_ALL, UPDATE_LIMIT);
+        world.tune_note_block(note_block, note("harp", "24", "false"));
+        assert_eq!(
+            world.block_state(note_block),
+            Some(note("harp", "0", "false"))
+        );
+        assert!(world.block_events.is_empty());
     }
 
     #[test]

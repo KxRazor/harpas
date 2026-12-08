@@ -27,6 +27,39 @@ const COW_ENTITY_TYPE: i32 = 30;
 const PIG_ENTITY_TYPE: i32 = 100;
 /// `minecraft:entity.player.attack.sweep` in the Java 26.1 sound event registry.
 const SWEEP_SOUND_ID: i32 = 1302;
+/// `minecraft:block.note_block.<instrument>` in the Java 26.1 sound event registry; the heads play
+/// `block.note_block.imitate.<mob>`.
+fn note_block_sound_id(instrument: &str) -> i32 {
+    match instrument {
+        "basedrum" => 1157,
+        "bass" => 1158,
+        "bell" => 1159,
+        "chime" => 1160,
+        "flute" => 1161,
+        "guitar" => 1162,
+        "hat" => 1164,
+        "pling" => 1165,
+        "snare" => 1166,
+        "trumpet" => 1167,
+        "trumpet_exposed" => 1168,
+        "trumpet_oxidized" => 1169,
+        "trumpet_weathered" => 1170,
+        "xylophone" => 1171,
+        "iron_xylophone" => 1172,
+        "cow_bell" => 1173,
+        "didgeridoo" => 1174,
+        "bit" => 1175,
+        "banjo" => 1176,
+        "zombie" => 1177,
+        "skeleton" => 1178,
+        "creeper" => 1179,
+        "dragon" => 1180,
+        "wither_skeleton" => 1181,
+        "piglin" => 1182,
+        _ => 1163,
+    }
+}
+
 /// The index of an item entity's stack in its tracked data (`ItemEntity.DATA_ITEM`), after the eight of every
 /// entity.
 const ITEM_DATA_INDEX: u8 = 8;
@@ -1263,6 +1296,34 @@ pub(crate) fn send(
                 position: block_pos(position),
                 data,
                 disable_relative_volume: false,
+            }
+            .into(),
+            Output::BlockEvent {
+                position,
+                block,
+                a,
+                b,
+            } => clientbound::BlockAction {
+                position: block_pos(position),
+                action_id: a,
+                action_parameter: b,
+                block: block as i32,
+            }
+            .into(),
+            Output::NoteBlockSound {
+                position,
+                instrument,
+                pitch,
+                seed,
+            } => clientbound::SoundEffect {
+                sound: Holder::Reference(note_block_sound_id(instrument)),
+                source: play::SoundSource::Record,
+                x: ((f64::from(position.x) + 0.5) * 8.0) as i32,
+                y: ((f64::from(position.y) + 0.5) * 8.0) as i32,
+                z: ((f64::from(position.z) + 0.5) * 8.0) as i32,
+                volume: 3.0,
+                pitch,
+                seed,
             }
             .into(),
             Output::Teleport {

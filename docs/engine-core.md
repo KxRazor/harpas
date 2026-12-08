@@ -71,7 +71,9 @@ up to 65,536 of each. A lever can power a redstone lamp beside it or beside the 
 attached to. Floor and wall redstone torches invert the signal from their support after two game ticks.
 A lit torch weakly powers adjacent blocks except its support and strongly powers the block above it.
 Eight turn-offs at the same position within 60 game ticks burn out the torch, emit the burnout event,
-and schedule a recovery check after 160 game ticks. The level keeps recent turn-offs in memory; the
+and schedule a recovery check after 160 game ticks. Block events are queued once each and run after block
+changes are sent and before the entities, as `ServerLevel.runBlockEvents` runs them; an event in a chunk
+that does not tick waits. Note blocks play their notes through them. The level keeps recent turn-offs in memory; the
 scheduled check follows the same chunk persistence as other block ticks.
 Repeaters read from behind and send power 15 to the block in front. A click cycles the delay through
 2, 4, 6 and 8 game ticks. An input pulse shorter than the configured delay produces a pulse of that

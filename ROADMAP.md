@@ -475,6 +475,9 @@ as shown by the parity report.
   - [x] Iron doors place both halves with the same facing, hinge and initial power. Power at either height
         opens them. Java placement, clicks and removal of a half or its support are compared with vanilla
         (`iron_door_parity`).
+  - [x] Note blocks take their instrument from the block below or a head above, and play through block
+        events queued for their phase of the tick. Placement, tuning clicks, redstone power and hits in
+        Survival are compared with vanilla, sounds and block events included (`note_block_parity`).
 - [ ] Items and data components, inventories and containers, crafting and smelting, loot tables.
   - [x] The item registry, item stacks, and the player's inventory menu in Creative, with its changes sent to
         the client.

@@ -18,6 +18,7 @@ mod maps;
 mod menu;
 pub mod mining;
 pub mod neighbor;
+mod note_block;
 mod place;
 pub mod player;
 pub mod player_data;
@@ -715,6 +716,8 @@ impl TickWork for Game {
                 player.send(player::Output::ChunkBatch(batch));
             }
         }
+        // Block events run after the chunk source's tick, before the entities (`ServerLevel.runBlockEvents`).
+        world.run_block_events(&self.players);
         // The entities tick, after the block changes are sent, and their viewers are sent their changes.
         let survival_rules = world.survival_rules;
         let removed = world.tick_entities(&self.players);
@@ -1408,6 +1411,12 @@ impl Game {
         }
         let state = self.block_at(pos);
         let air = harpas_core::block::block_states().is_air(state);
+        // `Block.attack`: a note block plays its note when hit.
+        if harpas_core::block::block_states().name(state) == Some(note_block::NOTE_BLOCK)
+            && let Some(world) = &mut self.world
+        {
+            world.play_note(pos, state);
+        }
         let progress = if air {
             1.0
         } else {

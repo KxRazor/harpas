@@ -28,6 +28,7 @@ use crate::block::{self, BlockPos};
 use crate::chest::CHEST;
 use crate::container_storage::new_tag;
 use crate::furnace::{FURNACE, Furnace};
+use crate::note_block::NOTE_BLOCK;
 use crate::redstone::{
     COMPARATOR, IRON_DOOR, IRON_TRAPDOOR, LAMP, OBSERVER, REPEATER, TORCH, WALL_TORCH, WIRE,
     button_id, input_direction, is_diode, powered_switch, pressure_plate_id,
@@ -565,6 +566,7 @@ impl World {
             Some(LAMP) => self.update_lamp(pos, state),
             Some(IRON_DOOR) => self.update_iron_door(pos, state),
             Some(IRON_TRAPDOOR) => self.update_iron_trapdoor(pos, state),
+            Some(NOTE_BLOCK) => self.note_block_neighbor_changed(pos, state),
             Some(WIRE) => self.wire_neighbor_changed(pos, state),
             Some(REPEATER) => self.repeater_neighbor_changed(pos, state),
             Some(COMPARATOR) => self.comparator_neighbor_changed(pos, state),
@@ -595,6 +597,7 @@ impl World {
                 CHEST
                     | IRON_DOOR
                     | IRON_TRAPDOOR
+                    | NOTE_BLOCK
                     | WIRE
                     | TORCH
                     | WALL_TORCH
@@ -635,6 +638,12 @@ impl World {
         } else if is_button {
             if loses_face_attachment(state, update.direction, update.neighbor_state) {
                 block::removed(state)
+            } else {
+                state
+            }
+        } else if name == Some(NOTE_BLOCK) {
+            if matches!(update.direction, Direction::Up | Direction::Down) {
+                self.note_block_instrument(update.pos, state)
             } else {
                 state
             }

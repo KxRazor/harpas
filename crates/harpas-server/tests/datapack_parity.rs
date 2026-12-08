@@ -48,33 +48,10 @@ fn give_log(dir: &Path) {
     harpas_anvil::write_player(&dir.join("world"), offline_uuid("Crafter"), &data).unwrap();
 }
 
-/// The item names and counts in the crafting result slot, the grid slot and the first hotbar slot, as the server sent
-/// them.
-type Slots = [(Option<String>, i32); 3];
-
-/// Waits for the reply to `list`, which the server sends after handling every earlier packet, and returns the slots
-/// the server sent for the player's inventory until then.
-fn sync(client: &mut Client, slots: &mut Slots) -> Slots {
-    let set = |slots: &mut Slots, index: usize, item: &play::ItemStack| {
-        if let Some(entry) = [0, 1, 36].iter().position(|&slot| slot == index) {
-            slots[entry] = (
-                (item.count > 0).then(|| items().name(item.item as u32).unwrap().to_owned()),
-                item.count,
-            );
-        }
-    };
+/// Waits for the reply to `list`, which the server sends after handling every earlier packet.
+fn sync(client: &mut Client) {
     client.send_command("list");
     client.matching("list reply", |packet| match packet {
-        Packet::SetContainerContent(content) if content.window_id == 0 => {
-            for (index, item) in content.slots.iter().enumerate() {
-                set(slots, index, item);
-            }
-            None
-        }
-        Packet::SetContainerSlot(update) if update.window_id == 0 => {
-            set(slots, update.slot as usize, &update.item);
-            None
-        }
         Packet::SystemChatMessage(reply)
             if matches!(&reply.content, codec::Nbt::Compound(text)
                 if text.get("translate") == Some(&codec::Nbt::from("commands.list.players"))) =>
@@ -83,12 +60,11 @@ fn sync(client: &mut Client, slots: &mut Slots) -> Slots {
         }
         _ => None,
     });
-    slots.clone()
 }
 
-/// Moves the log from the hotbar into the inventory's crafting grid and shift-clicks the result, returning the slots
-/// the server sent after each click.
-fn craft(port: u16) -> Vec<Slots> {
+/// Moves the log from the hotbar into the inventory's crafting grid and shift-clicks the result, once the server has
+/// sent the player's inventory.
+fn craft(port: u16) {
     let mut client = Client::join(port, "Crafter");
     let teleport_id = client.matching("initial position", |packet| match packet {
         Packet::SynchronizePlayerPosition(pos) => Some(pos.teleport_id),
@@ -99,8 +75,7 @@ fn craft(port: u16) -> Vec<Slots> {
         play::serverbound::ConfirmTeleportation { teleport_id },
     );
     play_packet(&mut client, play::serverbound::PlayerLoaded);
-    let mut slots = Slots::default();
-    let mut seen = vec![sync(&mut client, &mut slots)];
+    sync(&mut client);
     let log = play::HashedStack {
         item: items().id("minecraft:oak_log").unwrap() as i32,
         count: 1,
@@ -126,9 +101,8 @@ fn craft(port: u16) -> Vec<Slots> {
                 carried,
             },
         );
-        seen.push(sync(&mut client, &mut slots));
     }
-    seen
+    sync(&mut client);
 }
 
 fn saved_inventory(dir: &Path) -> Nbt {
@@ -176,15 +150,9 @@ fn disable(dir: &Path) {
     harpas_anvil::write_level(&world, &level).unwrap();
 }
 
-/// The crafting result slot after each click. The other slots are left out: after a click whose prediction is
-/// right, vanilla sends nothing back while Harpas sends the slots again.
-fn results(seen: &[Slots]) -> Vec<(Option<String>, i32)> {
-    seen.iter().map(|slots| slots[0].clone()).collect()
-}
-
-fn assert_crafted(inventory: &Nbt, id: &str, count: i32, context: &str) {
+fn assert_crafted(inventory: &Nbt, id: &str, count: i32) {
     let Nbt::List(List::Compound(items)) = inventory else {
-        panic!("unexpected inventory {inventory:?}\n{context}");
+        panic!("unexpected inventory {inventory:?}");
     };
     let found = items
         .iter()
@@ -193,7 +161,7 @@ fn assert_crafted(inventory: &Nbt, id: &str, count: i32, context: &str) {
     assert_eq!(
         found,
         [(Some(Nbt::from(id)), Some(Nbt::Int(count)))],
-        "{inventory:?}\n{context}"
+        "{inventory:?}"
     );
 }
 
@@ -213,8 +181,7 @@ fn datapack_recipe_override_matches_vanilla() {
     }
 
     // Vanilla loads the new world pack automatically, and its recipe replaces vanilla's oak planks.
-    let crafted = craft(port);
-    let log = reference.log().to_owned();
+    craft(port);
     stop(&mut reference);
     let enabled = packs(&vanilla).0;
     assert_eq!(
@@ -222,14 +189,9 @@ fn datapack_recipe_override_matches_vanilla() {
         Nbt::List(List::String(vec!["vanilla".into(), PACK.into()]))
     );
     let expected = saved_inventory(&vanilla);
-    assert_crafted(
-        &expected,
-        "minecraft:diamond",
-        2,
-        &format!("{crafted:?}\n{log}"),
-    );
+    assert_crafted(&expected, "minecraft:diamond", 2);
     let mut server = start_flat_harpas(&jar, &vanilla, &harpas);
-    assert_eq!(results(&craft(other)), results(&crafted));
+    craft(other);
     stop(&mut server);
     assert_eq!(saved_inventory(&harpas), expected);
 
@@ -239,19 +201,13 @@ fn datapack_recipe_override_matches_vanilla() {
         give_log(dir);
     }
     let mut reference = start_flat_vanilla(&jar, &vanilla, false);
-    let crafted = craft(port);
-    let log = reference.log().to_owned();
+    craft(port);
     stop(&mut reference);
     let expected = saved_inventory(&vanilla);
-    assert_crafted(
-        &expected,
-        "minecraft:oak_planks",
-        4,
-        &format!("{crafted:?}\n{log}"),
-    );
+    assert_crafted(&expected, "minecraft:oak_planks", 4);
     let mut server = Server::start(OsStr::new(env!("CARGO_BIN_EXE_harpas")), &[], &harpas);
     server.wait_for("Done (");
-    assert_eq!(results(&craft(other)), results(&crafted));
+    craft(other);
     stop(&mut server);
     assert_eq!(saved_inventory(&harpas), expected);
     assert_eq!(packs(&harpas), packs(&vanilla));

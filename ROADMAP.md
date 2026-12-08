@@ -705,8 +705,11 @@ as shown by the parity report.
         new operator level and command tree, and commands use the new permissions during the same session.
         Grants, revocations and whitelist enforcement after `deop` are compared with vanilla (`commands_parity`).
 - [ ] Datapack loading on top of vanilla data.
-  - [ ] Override one vanilla crafting recipe by ID in a world datapack. Compare the output and ingredient
-        consumption with vanilla, then disable the pack and verify the original recipe after reload.
+  - [x] Override one vanilla crafting recipe by ID in a world datapack. Compare the output and ingredient
+        consumption with vanilla, then disable the pack and verify the original recipe after reload. New packs
+        in `world/datapacks/` load automatically and the selection persists in `level.dat`; the pack is disabled
+        in `level.dat` and the servers restarted, since `datapack` and `reload` are not ported yet
+        (`datapack_parity`).
 - [ ] Nether and End dimensions.
   - [ ] Enter the Nether by portal, place a block, save, restart and return through the portal. Compare
         arrival dimension and position, the block and the return destination with vanilla.

@@ -14,6 +14,7 @@ mod block_entity_registry;
 mod chunks;
 mod commands;
 mod console;
+mod datapacks;
 mod eula;
 mod harpas_toml;
 mod http;
@@ -210,7 +211,15 @@ fn run() -> io::Result<()> {
     let worldgen_data = Arc::new(
         harpas_worldgen::WorldgenData::from_zip_path(&data_pack).map_err(io::Error::other)?,
     );
-    let generator = world_generation::prepare(&world_dir, &properties, &data_pack, &worldgen_data)?;
+    let datapacks = datapacks::select(&world_dir)?;
+    let generator = world_generation::prepare(
+        &world_dir,
+        &properties,
+        &data_pack,
+        &worldgen_data,
+        datapacks.changes_worldgen()?,
+    )?;
+    datapacks.store(&world_dir)?;
     // The shape rules of the blocks read the vanilla data pack's block tags.
     let shapes = match harpas_worldgen::shape_update::ShapeUpdates::new(&worldgen_data) {
         Ok(shapes) => Some(Arc::new(shapes)),
@@ -226,7 +235,7 @@ fn run() -> io::Result<()> {
             None
         }
     };
-    let recipes = match harpas_engine::recipe::Recipes::from_zip_path(&data_pack) {
+    let recipes = match harpas_engine::recipe::Recipes::from_packs(&data_pack, &datapacks.packs) {
         Ok(recipes) => Some(Arc::new(recipes)),
         Err(error) => {
             warn!("Crafting and smelting recipes will be unavailable: {error}");

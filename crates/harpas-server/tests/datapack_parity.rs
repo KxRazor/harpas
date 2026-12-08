@@ -63,8 +63,8 @@ fn sync(client: &mut Client) {
 }
 
 /// Moves the log from the hotbar into the inventory's crafting grid and shift-clicks the result, once the server has
-/// sent the player's inventory.
-fn craft(port: u16) {
+/// sent the player's inventory, and waits until the server sends `crafted` in the inventory.
+fn craft(port: u16, crafted: &str) {
     let mut client = Client::join(port, "Crafter");
     let teleport_id = client.matching("initial position", |packet| match packet {
         Packet::SynchronizePlayerPosition(pos) => Some(pos.teleport_id),
@@ -102,7 +102,22 @@ fn craft(port: u16) {
             },
         );
     }
-    sync(&mut client);
+    // Vanilla can answer a command before it handles earlier clicks, so wait for the click's own result.
+    let crafted = items().id(crafted).unwrap() as i32;
+    let has = |item: &play::ItemStack| item.count > 0 && item.item == crafted;
+    client.matching("the crafted item", |packet| match packet {
+        Packet::SetContainerSlot(update)
+            if update.window_id == 0 && (9..45).contains(&update.slot) && has(&update.item) =>
+        {
+            Some(())
+        }
+        Packet::SetContainerContent(content)
+            if content.window_id == 0 && content.slots.iter().skip(9).any(has) =>
+        {
+            Some(())
+        }
+        _ => None,
+    });
 }
 
 fn saved_inventory(dir: &Path) -> Nbt {
@@ -181,7 +196,7 @@ fn datapack_recipe_override_matches_vanilla() {
     }
 
     // Vanilla loads the new world pack automatically, and its recipe replaces vanilla's oak planks.
-    craft(port);
+    craft(port, "minecraft:diamond");
     stop(&mut reference);
     let enabled = packs(&vanilla).0;
     assert_eq!(
@@ -191,7 +206,7 @@ fn datapack_recipe_override_matches_vanilla() {
     let expected = saved_inventory(&vanilla);
     assert_crafted(&expected, "minecraft:diamond", 2);
     let mut server = start_flat_harpas(&jar, &vanilla, &harpas);
-    craft(other);
+    craft(other, "minecraft:diamond");
     stop(&mut server);
     assert_eq!(saved_inventory(&harpas), expected);
 
@@ -201,13 +216,13 @@ fn datapack_recipe_override_matches_vanilla() {
         give_log(dir);
     }
     let mut reference = start_flat_vanilla(&jar, &vanilla, false);
-    craft(port);
+    craft(port, "minecraft:oak_planks");
     stop(&mut reference);
     let expected = saved_inventory(&vanilla);
     assert_crafted(&expected, "minecraft:oak_planks", 4);
     let mut server = Server::start(OsStr::new(env!("CARGO_BIN_EXE_harpas")), &[], &harpas);
     server.wait_for("Done (");
-    craft(other);
+    craft(other, "minecraft:oak_planks");
     stop(&mut server);
     assert_eq!(saved_inventory(&harpas), expected);
     assert_eq!(packs(&harpas), packs(&vanilla));

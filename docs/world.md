@@ -275,7 +275,11 @@ compiled in, redistribute Mojang's data, which Harpas does not ([licensing.md](l
 - If the data cannot be provisioned, the server does not start and explains how to fix it.
 
 Datapacks use the same formats and override or extend this data, so datapack support follows from the same
-loader.
+loader. At startup the server selects the world's packs as vanilla does (`MinecraftServer.configurePackRepository`):
+the `Enabled` packs saved in `level.dat` that are still in `world/datapacks/`, in their order, then every new folder
+or `.zip` with a `pack.mcmeta` that `Disabled` does not name, and saves the selection back. Recipes are read from
+vanilla's data and then from each enabled pack, a recipe replacing the one with the same ID. The packs' item tags,
+`filter` blocks, feature flags and other data, and the `datapack` and `reload` commands, are not supported yet.
 
 ### Mojang EULA
 
@@ -755,7 +759,8 @@ and the owner **accepts it once**:
   - The generation settings and seed live in `data/minecraft/world_gen_settings.dat`, separately from
     `level.dat`. A new world's seed comes from `level-seed` or a random value and is saved before generation;
     existing settings and unknown fields are preserved. If an existing world lacks generation settings,
-    uses another Overworld generator or enables unsupported data packs, its existing chunks can still load but
+    uses another Overworld generator or enables data packs with `worldgen` or `dimension` files, or built-in packs
+    Harpas does not have, its existing chunks can still load but
     missing chunks are not generated. A new world's initial spawn is the surface at the origin, pending the
     vanilla spawn-selection work.
   - `StructureState` loads `worldgen/structure_set`, `worldgen/structure` and biome tags, keeps the structure sets

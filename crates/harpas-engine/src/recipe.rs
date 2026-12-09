@@ -1,4 +1,4 @@
-//! Crafting and smelting recipes from the vanilla data pack (`data/minecraft/recipe/`).
+//! Crafting and smelting recipes from the vanilla data pack and world data packs (`data/<namespace>/recipe/`).
 //!
 //! The grid is trimmed to the box its items fill (`CraftingInput.ofPositioned`). A shaped recipe matches a grid of
 //! its size whose every cell its pattern's ingredient accepts, as written or mirrored; a shapeless recipe matches a
@@ -11,7 +11,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{self, Read, Seek};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use harpas_core::item::items;
 use serde_json::Value;
@@ -189,52 +189,149 @@ fn ingredient(value: &Value, tags: &HashMap<String, HashSet<u32>>) -> Option<Ing
     }
 }
 
+/// The item tags and recipe JSON read from data packs, by ID.
+#[derive(Default)]
+struct Entries {
+    tags: HashMap<String, Vec<String>>,
+    recipes: BTreeMap<String, Value>,
+}
+
+impl Entries {
+    /// Reads `data/minecraft/tags/item/` (when `tags`) and every `data/<namespace>/recipe/` entry of an archive. A
+    /// pack other than vanilla (`!tags`) may hold files that do not parse; vanilla skips them with a warning.
+    fn read_zip(&mut self, reader: impl Read + Seek, tags: bool) -> io::Result<()> {
+        let mut archive = zip::ZipArchive::new(reader).map_err(io::Error::other)?;
+        for index in 0..archive.len() {
+            let mut entry = archive.by_index(index).map_err(io::Error::other)?;
+            let name = entry.name().map_err(io::Error::other)?.to_string();
+            self.add(&name, tags, || {
+                let mut text = String::new();
+                entry.read_to_string(&mut text)?;
+                Ok(text)
+            })?;
+        }
+        Ok(())
+    }
+
+    /// Reads the recipes of a pack folder (`data/<namespace>/recipe/**.json`).
+    fn read_dir(&mut self, pack: &Path) -> io::Result<()> {
+        let data = pack.join("data");
+        if !data.is_dir() {
+            return Ok(());
+        }
+        for namespace in std::fs::read_dir(&data)? {
+            let namespace = namespace?;
+            let Some(name) = namespace.file_name().to_str().map(str::to_owned) else {
+                continue;
+            };
+            let mut pending = vec![(
+                namespace.path().join("recipe"),
+                format!("data/{name}/recipe"),
+            )];
+            while let Some((dir, prefix)) = pending.pop() {
+                if !dir.is_dir() {
+                    continue;
+                }
+                for file in std::fs::read_dir(&dir)? {
+                    let file = file?;
+                    let Some(file_name) = file.file_name().to_str().map(str::to_owned) else {
+                        continue;
+                    };
+                    let name = format!("{prefix}/{file_name}");
+                    if file.file_type()?.is_dir() {
+                        pending.push((file.path(), name));
+                    } else {
+                        self.add(&name, false, || std::fs::read_to_string(file.path()))?;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn add(
+        &mut self,
+        name: &str,
+        tags: bool,
+        read: impl FnOnce() -> io::Result<String>,
+    ) -> io::Result<()> {
+        let Some((namespace, path)) = name.strip_prefix("data/").and_then(|n| n.split_once('/'))
+        else {
+            return Ok(());
+        };
+        let tag = path
+            .strip_prefix("tags/item/")
+            .filter(|_| tags && namespace == "minecraft")
+            .and_then(|n| n.strip_suffix(".json"));
+        let recipe = path
+            .strip_prefix("recipe/")
+            .and_then(|n| n.strip_suffix(".json"));
+        if tag.is_none() && recipe.is_none() {
+            return Ok(());
+        }
+        let json: Value = match serde_json::from_str(&read()?) {
+            Ok(json) => json,
+            Err(error) if !tags => {
+                log::warn!("Couldn't parse data file {name}: {error}");
+                return Ok(());
+            }
+            Err(error) => return Err(io::Error::other(error)),
+        };
+        if let Some(tag) = tag {
+            let values = json
+                .get("values")
+                .and_then(Value::as_array)
+                .map(|v| {
+                    v.iter()
+                        .filter_map(|e| e.as_str().or_else(|| e.get("id")?.as_str()))
+                        .map(str::to_owned)
+                        .collect()
+                })
+                .unwrap_or_default();
+            self.tags.insert(format!("minecraft:{tag}"), values);
+        } else if let Some(recipe) = recipe {
+            self.recipes.insert(format!("{namespace}:{recipe}"), json);
+        }
+        Ok(())
+    }
+
+    fn into_recipes(self) -> Recipes {
+        Recipes::from_entries(
+            &self.tags,
+            self.recipes
+                .iter()
+                .map(|(id, json)| (Some(id.as_str()), json)),
+        )
+    }
+}
+
 impl Recipes {
     /// Reads the recipes and item tags of a data pack archive.
     pub fn from_zip_path(path: impl AsRef<Path>) -> io::Result<Self> {
-        Self::from_zip_reader(std::fs::File::open(path)?)
+        Self::from_packs(path, &[])
     }
 
     /// Reads the recipes and item tags of a data pack archive.
     pub fn from_zip_reader(reader: impl Read + Seek) -> io::Result<Self> {
-        let mut archive = zip::ZipArchive::new(reader).map_err(io::Error::other)?;
-        let mut tags = HashMap::new();
-        let mut recipes = BTreeMap::new();
-        for index in 0..archive.len() {
-            let mut entry = archive.by_index(index).map_err(io::Error::other)?;
-            let name = entry.name().map_err(io::Error::other)?.to_string();
-            let tag = name
-                .strip_prefix("data/minecraft/tags/item/")
-                .and_then(|n| n.strip_suffix(".json"));
-            let recipe = name
-                .strip_prefix("data/minecraft/recipe/")
-                .and_then(|n| n.strip_suffix(".json"));
-            if tag.is_none() && recipe.is_none() {
-                continue;
-            }
-            let mut text = String::new();
-            entry.read_to_string(&mut text)?;
-            let json: Value = serde_json::from_str(&text).map_err(io::Error::other)?;
-            if let Some(tag) = tag {
-                let values = json
-                    .get("values")
-                    .and_then(Value::as_array)
-                    .map(|v| {
-                        v.iter()
-                            .filter_map(|e| e.as_str().or_else(|| e.get("id")?.as_str()))
-                            .map(str::to_owned)
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                tags.insert(format!("minecraft:{tag}"), values);
-            } else if let Some(recipe) = recipe {
-                recipes.insert(format!("minecraft:{recipe}"), json);
+        let mut entries = Entries::default();
+        entries.read_zip(reader, true)?;
+        Ok(entries.into_recipes())
+    }
+
+    /// Reads the vanilla data pack archive, then the recipes of each enabled pack (a folder or a `.zip`) in order: a
+    /// recipe replaces the one with the same ID read before it, as vanilla's resource manager does.
+    // shortcut: item tags and `filter` blocks of added packs are ignored, upgrade when datapack tags are loaded.
+    pub fn from_packs(vanilla: impl AsRef<Path>, packs: &[PathBuf]) -> io::Result<Self> {
+        let mut entries = Entries::default();
+        entries.read_zip(std::fs::File::open(vanilla)?, true)?;
+        for pack in packs {
+            if pack.is_dir() {
+                entries.read_dir(pack)?;
+            } else {
+                entries.read_zip(std::fs::File::open(pack)?, false)?;
             }
         }
-        Ok(Self::from_entries(
-            &tags,
-            recipes.iter().map(|(id, json)| (Some(id.as_str()), json)),
-        ))
+        Ok(entries.into_recipes())
     }
 
     /// Builds the recipes from item tags (each a list of item names and `#` tags) and recipe JSON, in order.
@@ -518,5 +615,76 @@ mod tests {
         );
         assert!(recipes.craft(2, &[&oak, &empty, &empty, &oak]).is_empty());
         assert!(recipes.craft(2, &[&empty; 4]).is_empty());
+    }
+
+    #[test]
+    fn later_packs_replace_recipes_by_id() {
+        use std::io::Write;
+        let folder =
+            std::env::temp_dir().join(format!("harpas-recipe-packs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        let planks = |id: &str, count: i32| {
+            format!(
+                r##"{{"type":"minecraft:crafting_shapeless","ingredients":["#minecraft:oak_logs"],"result":{{"id":"{id}","count":{count}}}}}"##
+            )
+        };
+        let zip = |path: &Path, files: &[(&str, String)]| {
+            let mut zip = zip::ZipWriter::new(std::fs::File::create(path).unwrap());
+            for (name, text) in files {
+                zip.start_file(*name, zip::write::SimpleFileOptions::default())
+                    .unwrap();
+                zip.write_all(text.as_bytes()).unwrap();
+            }
+            zip.finish().unwrap();
+        };
+        let pack = folder.join("dir_pack/data/minecraft/recipe");
+        std::fs::create_dir_all(pack.join("nested")).unwrap();
+        std::fs::write(pack.join("oak_planks.json"), planks("minecraft:stick", 2)).unwrap();
+        std::fs::write(pack.join("nested/broken.json"), "{").unwrap();
+        let vanilla = folder.join("vanilla.zip");
+        zip(
+            &vanilla,
+            &[
+                (
+                    "data/minecraft/tags/item/oak_logs.json",
+                    r#"{"values":["minecraft:oak_log"]}"#.into(),
+                ),
+                (
+                    "data/minecraft/recipe/oak_planks.json",
+                    planks("minecraft:oak_planks", 4),
+                ),
+            ],
+        );
+        let later = folder.join("later.zip");
+        zip(
+            &later,
+            &[
+                (
+                    "data/minecraft/tags/item/oak_logs.json",
+                    r#"{"values":[]}"#.into(),
+                ),
+                (
+                    "data/minecraft/recipe/oak_planks.json",
+                    planks("minecraft:diamond", 1),
+                ),
+            ],
+        );
+        let log = stack("minecraft:oak_log");
+        let empty = ItemStack::empty();
+        let crafted = |packs: &[PathBuf]| {
+            let made = Recipes::from_packs(&vanilla, packs)
+                .unwrap()
+                .craft(2, &[&log, &empty, &empty, &empty]);
+            (made.name(), made.count)
+        };
+        assert_eq!(crafted(&[]), (Some("minecraft:oak_planks"), 4));
+        let dir = folder.join("dir_pack");
+        assert_eq!(
+            crafted(std::slice::from_ref(&dir)),
+            (Some("minecraft:stick"), 2)
+        );
+        // The later pack wins, and its item tag does not replace vanilla's.
+        assert_eq!(crafted(&[dir, later]), (Some("minecraft:diamond"), 1));
+        std::fs::remove_dir_all(&folder).unwrap();
     }
 }

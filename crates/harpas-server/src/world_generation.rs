@@ -19,6 +19,7 @@ pub(crate) fn prepare(
     properties: &Properties,
     pack: &Path,
     data: &Arc<WorldgenData>,
+    custom_worldgen: bool,
 ) -> io::Result<Option<Arc<dyn ChunkSource>>> {
     let level = harpas_anvil::read_level(world)?;
     let saved = harpas_anvil::read_world_gen_settings(world)?;
@@ -29,9 +30,7 @@ pub(crate) fn prepare(
         );
         return Ok(None);
     }
-    if let Some((level, _)) = &level
-        && !has_only_vanilla_pack(level)
-    {
+    if level.is_some() && custom_worldgen {
         warn!(
             "{} uses unsupported data packs; missing chunks will not be generated",
             world.display()
@@ -65,7 +64,9 @@ pub(crate) fn prepare(
         }
         (root, seed, None)
     } else {
-        if properties.string("initial-enabled-packs", "vanilla").trim() != "vanilla" {
+        if custom_worldgen
+            || properties.string("initial-enabled-packs", "vanilla").trim() != "vanilla"
+        {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,
                 "world generation currently supports only the vanilla data pack",
@@ -187,16 +188,6 @@ fn seed_from_root(root: &Compound) -> io::Result<i64> {
             io::ErrorKind::InvalidData,
             "world generation settings have no data compound",
         )),
-    }
-}
-
-fn has_only_vanilla_pack(level: &Compound) -> bool {
-    let Some(Nbt::Compound(packs)) = level.get("DataPacks") else {
-        return false;
-    };
-    match packs.get("Enabled") {
-        Some(Nbt::List(List::String(enabled))) => enabled.as_slice() == ["vanilla"],
-        _ => false,
     }
 }
 
@@ -406,9 +397,15 @@ mod tests {
         harpas_anvil::write_level(&folder.0, &level).unwrap();
         let props = Properties::parse("level-seed=123\n");
         assert!(
-            prepare(&folder.0, &props, Path::new("missing.zip"), &Arc::default())
-                .unwrap()
-                .is_none()
+            prepare(
+                &folder.0,
+                &props,
+                Path::new("missing.zip"),
+                &Arc::default(),
+                false
+            )
+            .unwrap()
+            .is_none()
         );
         assert!(
             harpas_anvil::read_world_gen_settings(&folder.0)
@@ -420,14 +417,8 @@ mod tests {
     #[test]
     fn custom_data_packs_do_not_generate_with_vanilla_only_settings() {
         let folder = Folder::new();
-        let mut packs = Compound::new();
-        packs.insert(
-            "Enabled",
-            Nbt::List(List::String(vec!["vanilla".into(), "file/custom".into()])),
-        );
         let mut level = Compound::new();
         level.insert("DataVersion", harpas_anvil::DATA_VERSION);
-        level.insert("DataPacks", packs);
         harpas_anvil::write_level(&folder.0, &level).unwrap();
         let mut data = Compound::new();
         data.insert("seed", 17_i64);
@@ -437,9 +428,15 @@ mod tests {
         harpas_anvil::write_world_gen_settings(&folder.0, &root).unwrap();
         let props = Properties::parse("level-seed=99\n");
         assert!(
-            prepare(&folder.0, &props, Path::new("missing.zip"), &Arc::default())
-                .unwrap()
-                .is_none()
+            prepare(
+                &folder.0,
+                &props,
+                Path::new("missing.zip"),
+                &Arc::default(),
+                true
+            )
+            .unwrap()
+            .is_none()
         );
         assert_eq!(
             harpas_anvil::read_world_seed(&folder.0).unwrap().unwrap().0,

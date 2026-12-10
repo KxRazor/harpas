@@ -1,0 +1,1 @@
+- Sugar cane grows on random ticks, which run `random_tick_speed` blocks per section near players as in vanilla (`harpas-engine`).

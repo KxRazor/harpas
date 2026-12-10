@@ -18,7 +18,7 @@ use crate::world::{ChunkPos, ChunkState, World};
 
 const CREATURE_INTERVAL: i64 = 400;
 const CREATURE_CAP: usize = 10;
-const CAP_RADIUS: u8 = 8;
+pub(crate) const CAP_RADIUS: u8 = 8;
 const CAP_CHUNKS: usize = (2 * CAP_RADIUS as usize + 1).pow(2);
 const MIN_DISTANCE: f64 = 24.0;
 const MAX_DISTANCE: f64 = 128.0;
@@ -31,7 +31,7 @@ pub struct SpawningRules {
     total_weight: i32,
     creature_types: HashSet<String>,
     substrate: Vec<bool>,
-    simulation_distance: u8,
+    pub(crate) simulation_distance: u8,
 }
 
 impl SpawningRules {
@@ -116,7 +116,50 @@ impl NaturalSpawning {
     }
 }
 
+/// The players that let chunks near them spawn mobs and tick randomly, with their position and chunk
+/// (`ChunkMap.playerIsCloseEnoughForSpawning` leaves out spectators).
+pub(crate) fn spawning_players(players: &[PlayerState]) -> Vec<([f64; 3], ChunkPos)> {
+    players
+        .iter()
+        .filter(|player| {
+            player.data_ready
+                && !player.disconnecting
+                && !player.is_dead()
+                && player.player.profile.game_mode != GameMode::Spectator
+        })
+        .map(|player| {
+            let p = player.player.position;
+            ([p.x, p.y, p.z], ChunkPos::at(p.x, p.z))
+        })
+        .collect()
+}
+
 impl World {
+    /// The loaded chunks of `candidates` within the simulation distance of a player and whose center is closer
+    /// than 128 blocks to one (`ChunkMap.collectSpawningChunks`), sorted by position.
+    pub(crate) fn spawning_chunks(
+        &self,
+        candidates: impl IntoIterator<Item = ChunkPos>,
+        players: &[([f64; 3], ChunkPos)],
+        simulation_distance: u8,
+    ) -> Vec<ChunkPos> {
+        let mut chunks: Vec<_> = candidates
+            .into_iter()
+            .filter(|&chunk| {
+                self.wanted_set.contains(&chunk)
+                    && matches!(self.chunk(chunk), Some(ChunkState::Loaded(_)))
+                    && players.iter().any(|&([x, _, z], center)| {
+                        let dx = f64::from(chunk.x * 16 + 8) - x;
+                        let dz = f64::from(chunk.z * 16 + 8) - z;
+                        chunk.within(center, simulation_distance)
+                            && dx * dx + dz * dz < MAX_DISTANCE * MAX_DISTANCE
+                    })
+            })
+            .collect();
+        chunks.sort_unstable_by_key(|chunk| (chunk.x, chunk.z));
+        chunks
+    }
+
     pub(crate) fn tick_natural_spawning(&mut self, players: &[PlayerState]) {
         if !self.spawning.enabled || self.game_time.rem_euclid(CREATURE_INTERVAL) != 0 {
             return;
@@ -124,19 +167,7 @@ impl World {
         let Some(rules) = self.spawning.rules.clone() else {
             return;
         };
-        let players: Vec<_> = players
-            .iter()
-            .filter(|player| {
-                player.data_ready
-                    && !player.disconnecting
-                    && !player.is_dead()
-                    && player.player.profile.game_mode != GameMode::Spectator
-            })
-            .map(|player| {
-                let p = player.player.position;
-                ([p.x, p.y, p.z], ChunkPos::at(p.x, p.z))
-            })
-            .collect();
+        let players = spawning_players(players);
         let cap_chunks: HashSet<_> = players
             .iter()
             .flat_map(|(_, center)| center.view(CAP_RADIUS))
@@ -160,20 +191,7 @@ impl World {
             return;
         }
 
-        let mut chunks: Vec<_> = cap_chunks
-            .into_iter()
-            .filter(|&chunk| {
-                self.wanted_set.contains(&chunk)
-                    && matches!(self.chunk(chunk), Some(ChunkState::Loaded(_)))
-                    && players.iter().any(|&([x, _, z], center)| {
-                        let dx = f64::from(chunk.x * 16 + 8) - x;
-                        let dz = f64::from(chunk.z * 16 + 8) - z;
-                        chunk.within(center, rules.simulation_distance)
-                            && dx * dx + dz * dz < MAX_DISTANCE * MAX_DISTANCE
-                    })
-            })
-            .collect();
-        chunks.sort_unstable_by_key(|chunk| (chunk.x, chunk.z));
+        let mut chunks = self.spawning_chunks(cap_chunks, &players, rules.simulation_distance);
         for index in (1..chunks.len()).rev() {
             let other = self.spawning.random.next_int_bounded(index as i32 + 1) as usize;
             chunks.swap(index, other);

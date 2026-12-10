@@ -104,7 +104,7 @@ impl ChunkPos {
 }
 
 /// The states of `air`, `cave_air` and `void_air`.
-fn air_states() -> [u32; 3] {
+pub(crate) fn air_states() -> [u32; 3] {
     static AIR: OnceLock<[u32; 3]> = OnceLock::new();
     *AIR.get_or_init(|| {
         ["minecraft:air", "minecraft:cave_air", "minecraft:void_air"]
@@ -523,6 +523,7 @@ pub struct World {
     pub(crate) active_furnaces: BTreeSet<BlockPos>,
     /// The level's random source, which lava's spread delay draws from.
     pub(crate) random: LegacyRandom,
+    pub(crate) random_ticks: crate::random_tick::RandomTicks,
     pub(crate) entity_uuids: XoroshiroRandom,
     pub(crate) spawning: NaturalSpawning,
     /// The entities other than players.
@@ -743,6 +744,10 @@ impl World {
             torch_history: crate::redstone::TorchHistory::default(),
             active_furnaces: BTreeSet::new(),
             random: LegacyRandom::new(0),
+            random_ticks: crate::random_tick::RandomTicks::new(
+                game_rules.as_ref(),
+                i32::from_le_bytes(uuid_seed[8..12].try_into().unwrap()),
+            ),
             entity_uuids,
             spawning,
             entities: crate::entity::Entities::default(),
@@ -2308,6 +2313,7 @@ mod tests {
             torch_history: crate::redstone::TorchHistory::default(),
             active_furnaces: BTreeSet::new(),
             random: LegacyRandom::new(0),
+            random_ticks: crate::random_tick::RandomTicks::new(None, 0),
             entity_uuids: XoroshiroRandom::new(0),
             spawning: NaturalSpawning::new(None, 0, 0, 0),
             entities: crate::entity::Entities::default(),
@@ -5138,6 +5144,56 @@ mod tests {
         run(&mut game, 1);
         assert_eq!(block(&game, at(8, -51, 8)), state("minecraft:stone", &[]));
         assert_eq!(fizzes(&received), 1);
+    }
+
+    #[test]
+    fn sugar_cane_ages_and_grows_to_three_blocks_on_random_ticks() {
+        let pos = ChunkPos { x: 0, z: 0 };
+        let folder = Folder::new();
+        save(&folder, &[(pos, DATA_VERSION)]);
+        let mut world = World::open(&folder.0, BIOMES).unwrap();
+        load_chunks(&mut world, &[pos]);
+        let air = block_states().default_state("minecraft:air").unwrap();
+        let cane = |age| {
+            block_states()
+                .state(crate::random_tick::SUGAR_CANE, [("age", age)])
+                .unwrap()
+                .0
+        };
+        let at = |y| BlockPos { x: 8, y, z: 8 };
+        for y in -51..=-49 {
+            world.set_block_state(at(y), air);
+        }
+        // A section without sugar cane leaves the block picker where it was.
+        world.random_ticks = crate::random_tick::RandomTicks::new(None, 0);
+        world.random_ticks.speed = 4096;
+        world.tick_random_chunk(pos);
+        assert_eq!(
+            world.random_ticks.block_pos(0, 0, 0),
+            BlockPos { x: 7, y: 11, z: 12 }
+        );
+
+        world.set_block_state(at(-52), cane("14"));
+        world.random_tick_sugar_cane(at(-52), cane("14"));
+        assert_eq!(world.block_state(at(-52)), Some(cane("15")));
+        assert_eq!(world.block_state(at(-51)), Some(air));
+        world.random_tick_sugar_cane(at(-52), cane("15"));
+        assert_eq!(world.block_state(at(-52)), Some(cane("0")));
+        assert_eq!(world.block_state(at(-51)), Some(cane("0")));
+
+        for _ in 0..100 {
+            world.tick_random_chunk(pos);
+        }
+        assert_eq!(
+            [-51, -50, -49].map(|y| world
+                .block_state(at(y))
+                .and_then(|s| block_states().name(s))),
+            [
+                Some(crate::random_tick::SUGAR_CANE),
+                Some(crate::random_tick::SUGAR_CANE),
+                Some("minecraft:air")
+            ]
+        );
     }
 
     #[test]

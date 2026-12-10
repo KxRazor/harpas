@@ -6,13 +6,21 @@ use harpas_core::nbt::{Compound, Nbt};
 use harpas_core::random::RandomSource;
 
 use crate::block::BlockPos;
-use crate::neighbor::{UPDATE_ALL, UPDATE_LIMIT};
+use crate::neighbor::{UPDATE_ALL, UPDATE_CLIENTS, UPDATE_LIMIT};
 use crate::place::{property, with};
 use crate::player::PlayerState;
 use crate::spawning::{CAP_RADIUS, spawning_players};
 use crate::world::{ChunkPos, ChunkState, World, air_states};
 
 pub(crate) const SUGAR_CANE: &str = "minecraft:sugar_cane";
+const BEETROOTS: &str = "minecraft:beetroots";
+/// The blocks that grow like wheat (`CropBlock`), with their maximum age.
+const CROPS: [(&str, u8); 4] = [
+    ("minecraft:wheat", 7),
+    ("minecraft:carrots", 7),
+    ("minecraft:potatoes", 7),
+    (BEETROOTS, 3),
+];
 /// The default of the `random_tick_speed` game rule.
 const DEFAULT_SPEED: u32 = 3;
 
@@ -47,8 +55,17 @@ impl RandomTicks {
     }
 }
 
-fn ticks_randomly(state: u32) -> bool {
+/// The name, age and maximum age of a crop.
+fn crop(state: u32) -> Option<(&'static str, u8, u8)> {
+    let name = block_states().name(state)?;
+    let &(name, max) = CROPS.iter().find(|(crop, _)| *crop == name)?;
+    Some((name, property(state, "age")?.parse().ok()?, max))
+}
+
+/// Whether the block ticks randomly (`BlockBehaviour.isRandomlyTicking`): crops only until they are ripe.
+pub(crate) fn ticks_randomly(state: u32) -> bool {
     block_states().name(state) == Some(SUGAR_CANE)
+        || crop(state).is_some_and(|(_, age, max)| age < max)
 }
 
 impl World {
@@ -107,7 +124,11 @@ impl World {
                 if let Some(state) = self.block_state(block)
                     && ticks_randomly(state)
                 {
-                    self.random_tick_sugar_cane(block, state);
+                    if block_states().name(state) == Some(SUGAR_CANE) {
+                        self.random_tick_sugar_cane(block, state);
+                    } else {
+                        self.random_tick_crop(block, state);
+                    }
                 }
             }
         }
@@ -155,5 +176,72 @@ impl World {
             let age = (age + 1).to_string();
             self.set_block(pos, with(state, &[("age", &age)]), 0, UPDATE_LIMIT);
         }
+    }
+
+    /// A crop in raw light of 9 or more grows one age with a chance set by the farmland around it and the
+    /// crops of its kind beside it (`CropBlock.randomTick`); beetroots first skip a third of their ticks.
+    pub(crate) fn random_tick_crop(&mut self, pos: BlockPos, state: u32) {
+        let Some((name, age, max)) = crop(state) else {
+            return;
+        };
+        if name == BEETROOTS && self.random.next_int_bounded(3) == 0 {
+            return;
+        }
+        if !self.raw_brightness(pos).is_some_and(|light| light >= 9) || age >= max {
+            return;
+        }
+        let speed = self.crop_growth_speed(pos, name);
+        if self.random.next_int_bounded((25.0 / speed) as i32 + 1) == 0 {
+            let age = (age + 1).to_string();
+            self.set_block(
+                pos,
+                with(state, &[("age", &age)]),
+                UPDATE_CLIENTS,
+                UPDATE_LIMIT,
+            );
+        }
+    }
+
+    /// `CropBlock.getGrowthSpeed`: farmland below and around the crop speeds it up, more when moist, and
+    /// neighbors of the same crop in a row on both axes or diagonally halve it.
+    pub(crate) fn crop_growth_speed(&self, pos: BlockPos, name: &str) -> f32 {
+        let at = |x, y, z| BlockPos {
+            x: pos.x + x,
+            y: pos.y + y,
+            z: pos.z + z,
+        };
+        let mut speed = 1.0f32;
+        for x in -1..=1 {
+            for z in -1..=1 {
+                let below = self.block_state(at(x, -1, z));
+                // shortcut: vanilla reads the `grows_crops` tag, which only holds farmland in vanilla data;
+                // resolve the tag once datapacks can change block tags.
+                let mut block_speed = match below {
+                    Some(state) if block_states().name(state) == Some("minecraft:farmland") => {
+                        if property(state, "moisture").is_some_and(|moisture| moisture != "0") {
+                            3.0
+                        } else {
+                            1.0
+                        }
+                    }
+                    _ => 0.0,
+                };
+                if x != 0 || z != 0 {
+                    block_speed /= 4.0;
+                }
+                speed += block_speed;
+            }
+        }
+        let is = |x, z| {
+            self.block_state(at(x, 0, z))
+                .and_then(|state| block_states().name(state))
+                == Some(name)
+        };
+        let horizontal = is(-1, 0) || is(1, 0);
+        let vertical = is(0, -1) || is(0, 1);
+        if (horizontal && vertical) || is(-1, -1) || is(1, -1) || is(1, 1) || is(-1, 1) {
+            speed /= 2.0;
+        }
+        speed
     }
 }

@@ -948,8 +948,9 @@ impl World {
         }
     }
 
-    /// Animal spawning uses the stored sky light without the visual night darkening.
-    pub(crate) fn spawn_brightness(&self, pos: BlockPos) -> Option<u8> {
+    /// The stored light without the visual night darkening (`getRawBrightness(pos, 0)`), which animal spawning
+    /// and crops use.
+    pub(crate) fn raw_brightness(&self, pos: BlockPos) -> Option<u8> {
         let chunk_pos = pos.chunk();
         if self.light_pending(chunk_pos) {
             return None;
@@ -5194,6 +5195,76 @@ mod tests {
                 Some("minecraft:air")
             ]
         );
+    }
+
+    #[test]
+    fn crops_grow_faster_on_moist_farmland_and_stop_when_ripe() {
+        let pos = ChunkPos { x: 0, z: 0 };
+        let folder = Folder::new();
+        save(&folder, &[(pos, DATA_VERSION)]);
+        let mut world = World::open(&folder.0, BIOMES).unwrap();
+        load_chunks(&mut world, &[pos]);
+        let state = |name, properties: &[(&str, &str)]| {
+            block_states()
+                .state(name, properties.iter().copied())
+                .unwrap()
+                .0
+        };
+        let at = |x, y, z| BlockPos { x, y, z };
+        let wheat = |age| state("minecraft:wheat", &[("age", age)]);
+        for x in 7..=9 {
+            for z in 7..=9 {
+                world.set_block_state(
+                    at(x, -50, z),
+                    state("minecraft:farmland", &[("moisture", "0")]),
+                );
+                world.set_block_state(at(x, -49, z), state("minecraft:air", &[]));
+            }
+        }
+        // Dry farmland under and around: 1 + 1 + 8 / 4.
+        assert_eq!(
+            world.crop_growth_speed(at(8, -49, 8), "minecraft:wheat"),
+            4.0
+        );
+        world.set_block_state(
+            at(8, -50, 8),
+            state("minecraft:farmland", &[("moisture", "7")]),
+        );
+        assert_eq!(
+            world.crop_growth_speed(at(8, -49, 8), "minecraft:wheat"),
+            6.0
+        );
+        // A diagonal neighbor of the same crop halves it, one of another crop does not.
+        world.set_block_state(at(9, -49, 9), state("minecraft:carrots", &[("age", "0")]));
+        assert_eq!(
+            world.crop_growth_speed(at(8, -49, 8), "minecraft:wheat"),
+            6.0
+        );
+        world.set_block_state(at(9, -49, 9), wheat("0"));
+        assert_eq!(
+            world.crop_growth_speed(at(8, -49, 8), "minecraft:wheat"),
+            3.0
+        );
+        // A neighbor on one axis alone does not.
+        world.set_block_state(at(9, -49, 9), state("minecraft:air", &[]));
+        world.set_block_state(at(9, -49, 8), wheat("0"));
+        assert_eq!(
+            world.crop_growth_speed(at(8, -49, 8), "minecraft:wheat"),
+            6.0
+        );
+
+        world.set_block_state(at(8, -49, 8), wheat("0"));
+        // The edits wait for the light workers; the saved full sky light stands for the relit light.
+        assert_eq!(world.raw_brightness(at(8, -49, 8)), None);
+        world.unlit.clear();
+        assert_eq!(world.raw_brightness(at(8, -49, 8)), Some(15));
+        for _ in 0..1000 {
+            let state = world.block_state(at(8, -49, 8)).unwrap();
+            world.random_tick_crop(at(8, -49, 8), state);
+        }
+        assert_eq!(world.block_state(at(8, -49, 8)), Some(wheat("7")));
+        assert!(!crate::random_tick::ticks_randomly(wheat("7")));
+        assert!(crate::random_tick::ticks_randomly(wheat("6")));
     }
 
     #[test]

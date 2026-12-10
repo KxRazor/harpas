@@ -1,4 +1,4 @@
-//! Compare sugar cane growing on random ticks next to a Java client on both servers.
+//! Compare sugar cane and crops growing on random ticks next to a Java client on both servers.
 
 #[allow(dead_code)]
 mod gameplay;
@@ -17,27 +17,54 @@ use harpas_core::block::block_states;
 use harpas_protocol_java::v26_1::play::{self, clientbound::Packet};
 use reference::{Folder, Reference};
 
-/// The blocks of the column at x 3, z 4 from the grass up, as each server saved them.
-fn saved_column(server: &Path) -> Vec<&'static str> {
+/// The blocks at `positions` as each server saved them, with their properties.
+fn saved_blocks(server: &Path, positions: &[(i32, i32, i32)]) -> Vec<String> {
     let region = dimension_dir(&server.join("world"), "minecraft:overworld").join("region");
     let nbt = read_chunk(&region, 0, 0).unwrap().unwrap();
     let (chunk, _) = Chunk::read(nbt, &["minecraft:plains"]).unwrap();
-    (-61..=-56)
-        .map(|y: i32| {
+    positions
+        .iter()
+        .map(|&(x, y, z)| {
             let state = chunk
                 .sections
                 .iter()
                 .find(|section| i32::from(section.y) == y >> 4)
                 .and_then(|section| section.section.as_ref())
-                .map_or(0, |section| section.block_state(3, (y & 15) as usize, 4));
-            block_states().name(state).unwrap()
+                .map_or(0, |section| {
+                    section.block_state(x as usize, (y & 15) as usize, z as usize)
+                });
+            let (name, properties) = block_states().properties(state).unwrap();
+            let properties: Vec<_> = properties
+                .iter()
+                .map(|(key, value)| format!("{key}={value}"))
+                .collect();
+            if properties.is_empty() {
+                name.to_owned()
+            } else {
+                format!("{name}[{}]", properties.join(","))
+            }
         })
         .collect()
 }
 
+/// The sugar cane column at x 3, z 4 from the grass up, then wheat and beetroots on moist farmland and the
+/// farmland under them.
+const POSITIONS: [(i32, i32, i32); 10] = [
+    (3, -61, 4),
+    (3, -60, 4),
+    (3, -59, 4),
+    (3, -58, 4),
+    (3, -57, 4),
+    (3, -56, 4),
+    (6, -60, 4),
+    (6, -61, 4),
+    (8, -60, 4),
+    (8, -61, 4),
+];
+
 #[test]
 #[ignore = "needs Mojang's server: docs/parity.md#locally"]
-fn sugar_cane_grows_on_random_ticks_like_vanilla() {
+fn sugar_cane_and_crops_grow_on_random_ticks_like_vanilla() {
     let Reference { jar, eula } = Reference::required();
     let folder = Folder::new("random-tick");
     let vanilla = folder.0.join("vanilla");
@@ -51,6 +78,11 @@ fn sugar_cane_grows_on_random_ticks_like_vanilla() {
         "forceload add 0 0\n\
          setblock 3 -61 3 water\n\
          setblock 3 -60 4 sugar_cane\n\
+         setblock 7 -61 4 water\n\
+         setblock 6 -61 4 farmland[moisture=7]\n\
+         setblock 8 -61 4 farmland[moisture=7]\n\
+         setblock 6 -60 4 wheat\n\
+         setblock 8 -60 4 beetroots\n\
          gamerule minecraft:random_tick_speed 4096\n\
          save-all flush"
     )
@@ -61,7 +93,7 @@ fn sugar_cane_grows_on_random_ticks_like_vanilla() {
     let clients: Vec<_> = ports
         .into_iter()
         .map(|port| {
-            let mut client = Client::join(port, "CaneTester");
+            let mut client = Client::join(port, "CropTester");
             let teleport_id = client.matching("initial position", |packet| match packet {
                 Packet::SynchronizePlayerPosition(pos) => Some(pos.teleport_id),
                 _ => None,
@@ -74,24 +106,29 @@ fn sugar_cane_grows_on_random_ticks_like_vanilla() {
             client
         })
         .collect();
-    // At 4,096 random ticks per section, the cane reaches age 15 twice in about 32 game ticks; six seconds
-    // leave it time and stay under the keep-alive timeout. The cane may grow before its chunk is sent, so the
+    // At 4,096 random ticks per section, the cane reaches age 15 twice in about 32 game ticks and the crops,
+    // growing one age in about seven ticks, ripen in about fifty; six seconds leave them time and stay under
+    // the keep-alive timeout. The cane may grow before its chunk is sent, so the
     // saved worlds are compared instead of block updates.
     thread::sleep(Duration::from_secs(6));
     drop(clients);
     stop(&mut server);
     stop(&mut reference);
-    let column = saved_column(&vanilla);
+    let blocks = saved_blocks(&vanilla, &POSITIONS);
     assert_eq!(
-        column,
+        blocks,
         [
-            "minecraft:grass_block",
-            "minecraft:sugar_cane",
-            "minecraft:sugar_cane",
-            "minecraft:sugar_cane",
+            "minecraft:grass_block[snowy=false]",
+            "minecraft:sugar_cane[age=0]",
+            "minecraft:sugar_cane[age=0]",
+            "minecraft:sugar_cane[age=0]",
             "minecraft:air",
             "minecraft:air",
+            "minecraft:wheat[age=7]",
+            "minecraft:farmland[moisture=7]",
+            "minecraft:beetroots[age=3]",
+            "minecraft:farmland[moisture=7]",
         ]
     );
-    assert_eq!(saved_column(&harpas), column);
+    assert_eq!(saved_blocks(&harpas, &POSITIONS), blocks);
 }

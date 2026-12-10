@@ -286,7 +286,7 @@ impl World {
         if !self
             .block_state(below)
             .is_some_and(|state| rules.substrate.get(state as usize) == Some(&true))
-            || !self.spawn_brightness(pos).is_some_and(|light| light >= 9)
+            || !self.raw_brightness(pos).is_some_and(|light| light >= 9)
             || self
                 .spawning
                 .biomes

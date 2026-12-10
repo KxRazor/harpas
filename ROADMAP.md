@@ -424,6 +424,8 @@ as shown by the parity report.
     - [x] Run `random_tick_speed` random blocks per section in the chunks within 128 blocks of a player, with
           vanilla's block picker, and grow sugar cane up to three blocks. Saved columns are compared with vanilla
           after a Java client stands nearby (`random_tick_parity`).
+    - [x] Wheat, carrots, potatoes and beetroots grow in raw light of 9 or more, faster on moist farmland and
+          slower beside crops of their kind, until they ripen (`random_tick_parity`).
     - [ ] The other randomly ticking blocks and fluids, and ice and snow from precipitation.
 - [ ] Light updates from block changes, queued and applied at defined points as vanilla's light engine applies
       them, with their timing compared against vanilla ([docs/engine-core.md](docs/engine-core.md)).

@@ -421,6 +421,10 @@ as shown by the parity report.
   - [x] Redstone lamp ticks run before fluid ticks and keep their remaining delay across a chunk reload.
   - [ ] Run ticks for the remaining block types. Their saved tick entries are preserved.
   - [ ] Random ticks.
+    - [x] Run `random_tick_speed` random blocks per section in the chunks within 128 blocks of a player, with
+          vanilla's block picker, and grow sugar cane up to three blocks. Saved columns are compared with vanilla
+          after a Java client stands nearby (`random_tick_parity`).
+    - [ ] The other randomly ticking blocks and fluids, and ice and snow from precipitation.
 - [ ] Light updates from block changes, queued and applied at defined points as vanilla's light engine applies
       them, with their timing compared against vanilla ([docs/engine-core.md](docs/engine-core.md)).
   - [x] Light chunks again on the workers when a block changes its light within 15 blocks of them, write the new

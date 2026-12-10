@@ -11,8 +11,9 @@ Creative and Survival, the neighbors of a changed block are updated and update t
 shapes, the chunks around it are lit again, water and lava flow on scheduled fluid ticks, players place
 blocks from the Creative inventory, dropped items move as vanilla's item entities, broken blocks drop their
 loot, players pick items up, and they move items in their inventory and craft in its 2x2 grid or at a crafting
-table's 3x3 grid, store items in chests, and smelt items in normal furnaces), saving other world and player data,
-other placements, other scheduled block ticks, random ticks,
+table's 3x3 grid, store items in chests, smelt items in normal furnaces, and sugar cane grows on random ticks),
+saving other world and player data, other placements, other scheduled block ticks, the other randomly ticking
+blocks,
 and the remaining entity logic are still in progress. Facts about vanilla cite their source in
 [References](#references); everything else is a design decision of this project.
 

@@ -22,6 +22,7 @@ mod note_block;
 mod place;
 pub mod player;
 pub mod player_data;
+mod random_tick;
 pub mod recipe;
 mod redstone;
 pub mod spawning;
@@ -642,9 +643,10 @@ impl TickWork for Game {
             self.fail_world(error);
             return;
         }
-        // Scheduled block and fluid ticks run before the chunk spawning phase.
+        // Scheduled block and fluid ticks run before the chunk spawning and random tick phase.
         world.tick_scheduled_with_players(&self.players);
         world.tick_natural_spawning(&self.players);
+        world.tick_random(&self.players);
         let events = world.take_level_events();
         send_level_events(&self.players, &events);
         // Sending light changes, only to the players at whose view's edge each chunk is: the others light the

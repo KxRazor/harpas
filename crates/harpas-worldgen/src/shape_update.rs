@@ -142,6 +142,8 @@ enum Update {
     Bamboo,
     /// `BambooSaplingBlock`: breaks without support below, or becomes a stalk below another stalk.
     BambooSapling(SurvivalRule),
+    /// `KelpBlock`: becomes a kelp plant below more kelp.
+    Kelp(SurvivalRule),
     /// Fences, panes and bars, walls, fence gates, stairs, doors and chests, which connect to their neighbors.
     Connect(Connecting),
 }
@@ -236,6 +238,7 @@ impl ShapeUpdates {
         Ok(Some(match (short, rule) {
             ("spore_blossom", rule) => Update::SurviveFromAbove(rule),
             ("bamboo_sapling", rule) => Update::BambooSapling(rule),
+            ("kelp", rule) => Update::Kelp(rule),
             ("big_dripleaf", rule) => Update::BigDripleaf(rule),
             (_, rule @ SurvivalRule::DoublePlant(_)) => Update::DoublePlant(rule),
             (_, rule @ SurvivalRule::SmallDripleaf { .. }) => Update::DoublePlant(rule),
@@ -271,6 +274,22 @@ impl ShapeUpdates {
                     "false"
                 };
                 with_property(state, "snowy", snowy)
+            }
+            Update::Kelp(rule) => {
+                let kelp = |state| {
+                    block_states().name(state).is_some_and(|name| {
+                        name == "minecraft:kelp" || name == "minecraft:kelp_plant"
+                    })
+                };
+                if direction == Direction::Up && kelp(neighbor) {
+                    block_states()
+                        .default_state("minecraft:kelp_plant")
+                        .unwrap_or(state)
+                } else if rule.test(world, position, state) {
+                    state
+                } else {
+                    self.air
+                }
             }
             Update::Survive(rule) => {
                 if rule.test(world, position, state) {

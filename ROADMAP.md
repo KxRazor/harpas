@@ -426,6 +426,8 @@ as shown by the parity report.
           after a Java client stands nearby (`random_tick_parity`).
     - [x] Wheat, carrots, potatoes and beetroots grow in raw light of 9 or more, faster on moist farmland and
           slower beside crops of their kind, until they ripen (`random_tick_parity`).
+    - [x] Cactus ages and grows up to three blocks, with a chance of a flower at age 8, and kelp grows into the
+          water above it, the old tip becoming a kelp plant (`random_tick_parity`).
     - [ ] The other randomly ticking blocks and fluids, and ice and snow from precipitation.
 - [ ] Light updates from block changes, queued and applied at defined points as vanilla's light engine applies
       them, with their timing compared against vanilla ([docs/engine-core.md](docs/engine-core.md)).

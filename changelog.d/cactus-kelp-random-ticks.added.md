@@ -1,0 +1,1 @@
+- Cactus and kelp grow on random ticks as in vanilla, and kelp becomes a kelp plant under more kelp (`harpas-engine`, `harpas-worldgen`).

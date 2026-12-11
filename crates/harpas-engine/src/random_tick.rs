@@ -13,6 +13,10 @@ use crate::spawning::{CAP_RADIUS, spawning_players};
 use crate::world::{ChunkPos, ChunkState, World, air_states};
 
 pub(crate) const SUGAR_CANE: &str = "minecraft:sugar_cane";
+const CACTUS: &str = "minecraft:cactus";
+const KELP: &str = "minecraft:kelp";
+/// The age at which kelp stops growing (`GrowingPlantHeadBlock.MAX_AGE`).
+const KELP_MAX_AGE: u8 = 25;
 const BEETROOTS: &str = "minecraft:beetroots";
 /// The blocks that grow like wheat (`CropBlock`), with their maximum age.
 const CROPS: [(&str, u8); 4] = [
@@ -62,10 +66,21 @@ fn crop(state: u32) -> Option<(&'static str, u8, u8)> {
     Some((name, property(state, "age")?.parse().ok()?, max))
 }
 
-/// Whether the block ticks randomly (`BlockBehaviour.isRandomlyTicking`): crops only until they are ripe.
+/// The `age` property of a block, or 0.
+fn age(state: u32) -> u8 {
+    property(state, "age")
+        .and_then(|age| age.parse().ok())
+        .unwrap_or(0)
+}
+
+/// Whether the block ticks randomly (`BlockBehaviour.isRandomlyTicking`): crops only until they are ripe,
+/// kelp until its last age.
 pub(crate) fn ticks_randomly(state: u32) -> bool {
-    block_states().name(state) == Some(SUGAR_CANE)
-        || crop(state).is_some_and(|(_, age, max)| age < max)
+    match block_states().name(state) {
+        Some(SUGAR_CANE | CACTUS) => true,
+        Some(KELP) => age(state) < KELP_MAX_AGE,
+        _ => crop(state).is_some_and(|(_, age, max)| age < max),
+    }
 }
 
 impl World {
@@ -124,14 +139,42 @@ impl World {
                 if let Some(state) = self.block_state(block)
                     && ticks_randomly(state)
                 {
-                    if block_states().name(state) == Some(SUGAR_CANE) {
-                        self.random_tick_sugar_cane(block, state);
-                    } else {
-                        self.random_tick_crop(block, state);
+                    match block_states().name(state) {
+                        Some(SUGAR_CANE) => self.random_tick_sugar_cane(block, state),
+                        Some(CACTUS) => self.random_tick_cactus(block, state),
+                        Some(KELP) => self.random_tick_kelp(block, state),
+                        _ => self.random_tick_crop(block, state),
                     }
                 }
             }
         }
+    }
+
+    /// The height of the column of `name` that ends at `pos`, or `None` when the block above it is not air.
+    /// Above the world is void air.
+    fn column_below_air(&self, pos: BlockPos, name: &str) -> Option<i32> {
+        let above = BlockPos {
+            y: pos.y + 1,
+            ..pos
+        };
+        if self
+            .block_state(above)
+            .is_some_and(|state| !air_states().contains(&state))
+        {
+            return None;
+        }
+        let mut height = 1;
+        while self
+            .block_state(BlockPos {
+                y: pos.y - height,
+                ..pos
+            })
+            .and_then(|state| block_states().name(state))
+            == Some(name)
+        {
+            height += 1;
+        }
+        Some(height)
     }
 
     /// Sugar cane with air above grows one age, and at age 15 a new cane above it, up to three blocks tall
@@ -141,30 +184,13 @@ impl World {
             y: pos.y + 1,
             ..pos
         };
-        // Above the world is void air.
-        if self
-            .block_state(above)
-            .is_some_and(|state| !air_states().contains(&state))
-        {
+        let Some(height) = self.column_below_air(pos, SUGAR_CANE) else {
             return;
-        }
-        let mut height = 1;
-        while self
-            .block_state(BlockPos {
-                y: pos.y - height,
-                ..pos
-            })
-            .and_then(|state| block_states().name(state))
-            == Some(SUGAR_CANE)
-        {
-            height += 1;
-        }
+        };
         if height >= 3 {
             return;
         }
-        let age: u8 = property(state, "age")
-            .and_then(|age| age.parse().ok())
-            .unwrap_or(0);
+        let age = age(state);
         // The new age is not sent to the players (flag 260), as in vanilla.
         if age == 15 {
             let cane = block_states()
@@ -176,6 +202,65 @@ impl World {
             let age = (age + 1).to_string();
             self.set_block(pos, with(state, &[("age", &age)]), 0, UPDATE_LIMIT);
         }
+    }
+
+    /// Cactus with air above ages up to 15. At age 8 it may grow a flower above, more likely on a column three
+    /// blocks tall; at age 15 a column shorter than three grows a new cactus above (`CactusBlock.randomTick`).
+    pub(crate) fn random_tick_cactus(&mut self, pos: BlockPos, state: u32) {
+        let above = BlockPos {
+            y: pos.y + 1,
+            ..pos
+        };
+        let Some(height) = self.column_below_air(pos, CACTUS) else {
+            return;
+        };
+        let age = age(state);
+        if age == 8 {
+            // The flower above always survives: the cactus below it supports it.
+            let chance = if height >= 3 { 0.25 } else { 0.1 };
+            if self.random.next_double() <= chance {
+                let flower = block_states()
+                    .default_state("minecraft:cactus_flower")
+                    .expect("cactus flower");
+                self.set_block(above, flower, UPDATE_ALL, UPDATE_LIMIT);
+            }
+        } else if age == 15 && height < 3 {
+            let cactus = block_states().default_state(CACTUS).expect("cactus");
+            self.set_block(above, cactus, UPDATE_ALL, UPDATE_LIMIT);
+            self.set_block(pos, with(state, &[("age", "0")]), 0, UPDATE_LIMIT);
+        }
+        // The new age is not sent to the players (flag 260), as with sugar cane.
+        if age < 15 {
+            let age = (age + 1).to_string();
+            self.set_block(pos, with(state, &[("age", &age)]), 0, UPDATE_LIMIT);
+        }
+    }
+
+    /// Kelp below its last age grows one block into the water above it with a chance of 14%, the new tip one
+    /// age older; the old tip becomes a kelp plant (`GrowingPlantHeadBlock.randomTick`).
+    pub(crate) fn random_tick_kelp(&mut self, pos: BlockPos, state: u32) {
+        let age = age(state);
+        if age >= KELP_MAX_AGE || self.random.next_double() >= 0.14 {
+            return;
+        }
+        let above = BlockPos {
+            y: pos.y + 1,
+            ..pos
+        };
+        if self
+            .block_state(above)
+            .and_then(|state| block_states().name(state))
+            != Some("minecraft:water")
+        {
+            return;
+        }
+        let age = (age + 1).to_string();
+        self.set_block(
+            above,
+            with(state, &[("age", &age)]),
+            UPDATE_ALL,
+            UPDATE_LIMIT,
+        );
     }
 
     /// A crop in raw light of 9 or more grows one age with a chance set by the farmland around it and the

@@ -5198,6 +5198,69 @@ mod tests {
     }
 
     #[test]
+    fn cactus_and_kelp_grow_on_random_ticks() {
+        let pos = ChunkPos { x: 0, z: 0 };
+        let folder = Folder::new();
+        save(&folder, &[(pos, DATA_VERSION)]);
+        let mut world = World::open(&folder.0, BIOMES).unwrap();
+        load_chunks(&mut world, &[pos]);
+        let state = |name, properties: &[(&str, &str)]| {
+            block_states()
+                .state(name, properties.iter().copied())
+                .unwrap()
+                .0
+        };
+        let at = |y| BlockPos { x: 8, y, z: 8 };
+        let air = state("minecraft:air", &[]);
+        let cactus = |age| state("minecraft:cactus", &[("age", age)]);
+        for y in -51..=-47 {
+            world.set_block_state(at(y), air);
+        }
+
+        // A cactus ages, and at 15 grows another above it.
+        world.set_block_state(at(-51), cactus("14"));
+        world.random_tick_cactus(at(-51), cactus("14"));
+        assert_eq!(world.block_state(at(-51)), Some(cactus("15")));
+        world.random_tick_cactus(at(-51), cactus("15"));
+        assert_eq!(world.block_state(at(-51)), Some(cactus("0")));
+        assert_eq!(world.block_state(at(-50)), Some(cactus("0")));
+        // Nothing grows without air above.
+        world.random_tick_cactus(at(-51), cactus("0"));
+        assert_eq!(world.block_state(at(-51)), Some(cactus("0")));
+        // The top of a column three blocks tall ages but grows no more.
+        world.set_block_state(at(-49), cactus("15"));
+        world.random_tick_cactus(at(-49), cactus("15"));
+        assert_eq!(world.block_state(at(-49)), Some(cactus("15")));
+        assert_eq!(world.block_state(at(-48)), Some(air));
+        // At age 8 it may grow a flower, and ages either way.
+        let mut flowered = false;
+        for _ in 0..100 {
+            world.set_block_state(at(-48), air);
+            world.random_tick_cactus(at(-49), cactus("8"));
+            assert_eq!(world.block_state(at(-49)), Some(cactus("9")));
+            flowered |= world.block_state(at(-48)) == Some(state("minecraft:cactus_flower", &[]));
+        }
+        assert!(flowered);
+
+        // Kelp grows into the water above, the new tip one age older, and stops below anything else.
+        let water = state("minecraft:water", &[("level", "0")]);
+        let kelp = |age| state("minecraft:kelp", &[("age", age)]);
+        world.set_block_state(at(-51), kelp("3"));
+        world.set_block_state(at(-50), water);
+        world.set_block_state(at(-49), air);
+        for _ in 0..200 {
+            world.random_tick_kelp(at(-51), kelp("3"));
+        }
+        assert_eq!(world.block_state(at(-50)), Some(kelp("4")));
+        for _ in 0..200 {
+            world.random_tick_kelp(at(-50), kelp("4"));
+        }
+        assert_eq!(world.block_state(at(-49)), Some(air));
+        assert!(crate::random_tick::ticks_randomly(kelp("24")));
+        assert!(!crate::random_tick::ticks_randomly(kelp("25")));
+    }
+
+    #[test]
     fn crops_grow_faster_on_moist_farmland_and_stop_when_ripe() {
         let pos = ChunkPos { x: 0, z: 0 };
         let folder = Folder::new();

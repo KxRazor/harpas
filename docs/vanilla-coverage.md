@@ -118,8 +118,10 @@ See the [engine design](engine-core.md) for the order of changes within a tick.
       the client.
 - [x] Player inventory persistence: main inventory, hotbar, armor, offhand and selected slot loaded and
       saved in vanilla player data on workers, on autosave, departure and shutdown; latest snapshots on
-      rapid reconnects, preserved unrelated NBT and backup recovery. The supported item components and
-      saved inventory/equipment format are compared with vanilla (`player_inventory_parity`).
+      rapid reconnects, preserved unrelated NBT and backup recovery. Players always receive their selected
+      hotbar slot on join, including slot 0. The supported item components and saved inventory/equipment
+      format are compared with vanilla (`player_inventory_parity`), and the full Survival progression from
+      an empty inventory through obsidian and server restart is compared on the network (`progression_parity`).
 - [x] Block loot tables, evaluated as vanilla does for a broken block, drawing from the world's random
       sequences.
 - [x] Clicks in the inventory menu in Survival, every click type, and the 2x2 crafting grid with the shaped

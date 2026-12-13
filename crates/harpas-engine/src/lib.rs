@@ -1283,11 +1283,9 @@ impl Game {
             existing.send(player::Output::AddPlayer(player.player.profile.clone()));
         }
         player.send(contents);
-        if player.inventory.selected != 0 {
-            player.send(player::Output::SelectedHotbarSlot(
-                player.inventory.selected as i32,
-            ));
-        }
+        player.send(player::Output::SelectedHotbarSlot(
+            player.inventory.selected as i32,
+        ));
     }
 
     fn leave(&mut self, entity_id: i32) {
@@ -2903,12 +2901,15 @@ mod tests {
         let steve = join(&mut game, 1, "Steve", 10);
         let alex = join(&mut game, 2, "Alex", 10);
         tick(&mut game, 1);
-        // Each is sent its inventory once, after the players already there, as vanilla's `initInventoryMenu`.
+        // Each is sent its inventory and selected slot once, after the players already there.
         let joined = |received: &player::OutputReceiver| -> Vec<_> {
-            let (inventory, others): (Vec<_>, Vec<_>) = received
-                .try_iter()
-                .partition(|output| matches!(output, Output::InventoryContent { .. }));
-            assert_eq!(inventory.len(), 1);
+            let (inventory, others): (Vec<_>, Vec<_>) = received.try_iter().partition(|output| {
+                matches!(
+                    output,
+                    Output::InventoryContent { .. } | Output::SelectedHotbarSlot(0)
+                )
+            });
+            assert_eq!(inventory.len(), 2);
             others
         };
         let steve_join = joined(&steve);
@@ -2975,11 +2976,12 @@ mod tests {
         let mut game = game();
         let output = join(&mut game, 1, "Steve", 10);
         tick(&mut game, 1);
-        // A player who joins is sent its inventory.
+        // A player who joins is sent its inventory and selected slot.
         assert!(matches!(
             output.try_recv(),
             Ok(Output::InventoryContent { state_id: 1, .. })
         ));
+        assert_eq!(output.try_recv(), Ok(Output::SelectedHotbarSlot(0)));
         input(&mut game, 1, movement(1.5, 0.0));
         tick(&mut game, 2);
         assert!(
@@ -3109,6 +3111,7 @@ mod tests {
             output.try_recv(),
             Ok(Output::InventoryContent { .. })
         ));
+        assert_eq!(output.try_recv(), Ok(Output::SelectedHotbarSlot(0)));
         assert!(matches!(output.try_recv(), Ok(Output::OwnPosition(p)) if p.x == 5.5));
         assert!(
             matches!(output.try_recv(), Ok(Output::Teleport { position, .. }) if position.x == 5.5)
@@ -3281,6 +3284,7 @@ mod tests {
                 receiver.try_recv(),
                 Ok(Output::InventoryContent { .. })
             ));
+            assert_eq!(receiver.try_recv(), Ok(Output::SelectedHotbarSlot(0)));
             if allow_flight {
                 assert!(receiver.try_recv().is_err());
             } else {
@@ -3320,6 +3324,7 @@ mod tests {
             new.try_recv(),
             Ok(Output::InventoryContent { .. })
         ));
+        assert_eq!(new.try_recv(), Ok(Output::SelectedHotbarSlot(0)));
         assert!(new.try_recv().is_err());
     }
 

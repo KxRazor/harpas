@@ -1,0 +1,1 @@
+- Send the selected hotbar slot packet on join even when slot 0 is selected, matching vanilla 26.1, and verify the M4.1 wood-to-diamond Survival progression across a server restart (`harpas-engine`, `harpas-server`).

@@ -103,7 +103,7 @@ since the last release are those in `Unreleased` and those still in `changelog.d
      workflow by hand on the release branch);
    - fuzzing smoke runs of every decoder;
    - parity harnesses against vanilla ([parity.md](parity.md));
-   - plugin compatibility suite against Paper ([jvm.md](jvm.md#validation));
+   - from M5, the plugin compatibility suite against Paper ([jvm.md](jvm.md#validation));
    - benchmarks, with no unexplained regression against the previous release.
 4. **Documentation:** move the entries of `changelog.d/` into `Unreleased` with `ci/changelog.sh`, then
    `Unreleased` under the version; publish the parity report, regenerate
@@ -148,8 +148,9 @@ and a release note describing the impact.
 
 ## 1.0
 
-Not defined yet. What 1.0 requires, what it changes in versioning and support, and when it comes will be decided
-later, once the `0.x` milestones show where the project stands.
+The [roadmap](../ROADMAP.md) targets stability and vanilla coverage for M12. The results of the `0.x`
+milestones will determine the exact compatibility commitments, release criteria and support policy for
+1.0. There is no release date yet.
 
 ---
 

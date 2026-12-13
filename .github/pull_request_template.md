@@ -1,14 +1,15 @@
 ## What and why
 
-<!-- What this pull request changes, and the problem it solves. -->
+<!-- What problem does this solve? What can someone do now? For a large change, why review these parts together? -->
 
 ## Related
 
-<!-- The issue it closes (`Closes #12`) or the roadmap task it belongs to (`M1: NetherNet prototype`). -->
+<!-- Link the issue (Closes #12) or scenario (e.g. M4.3). Mention any remaining blocker for that scenario. -->
 
 ## Testing
 
-<!-- How the change was tested: new or updated tests, parity harnesses, manual checks with a client. -->
+<!-- Give the steps or test that verifies the outcome and the result. Distinguish local checks from
+     comparisons left to CI. Link parity results or client observations when available. -->
 
 ## Checklist
 

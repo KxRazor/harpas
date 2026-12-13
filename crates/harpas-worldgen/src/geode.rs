@@ -1,6 +1,6 @@
 //! `minecraft:geode`: noisy hollow shells, optional cracks and directional inner crystals.
 //! The shape noise uses the world seed, independently of the feature's decoration random source.
-//! Fluid ticks requested beside a crack follow with scheduled ticks in M4.
+//! Scheduling fluid ticks beside a crack remains pending.
 
 use harpas_core::block::block_states;
 use harpas_core::noise::NormalNoise;

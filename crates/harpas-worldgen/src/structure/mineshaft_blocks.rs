@@ -682,7 +682,7 @@ impl Mine<'_> {
                                 .unwrap()
                                 .0,
                         );
-                        random.next_long(); // The chest minecart and its loot metadata follow with entities in M4.
+                        random.next_long(); // Consume the loot seed even though the chest minecart is still pending.
                     }
                 }
             }

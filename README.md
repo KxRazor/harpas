@@ -15,8 +15,11 @@ A Minecraft server written in Rust, for Java and Bedrock players on the same wor
 
 **Harpas is in early development.** Release [0.2.0](https://github.com/KxRazor/harpas/releases) opens vanilla
 26.1 worlds and generates new ones as vanilla does for the same seed, and Java Edition 26.1 clients explore them,
-see each other and chat. There is no gameplay yet, such as breaking blocks, mobs or items, and no Bedrock support.
-Progress is tracked in [ROADMAP.md](ROADMAP.md).
+see each other and chat. The released version has no gameplay or Bedrock support yet.
+
+The next release focuses on [Overworld Survival in 0.3.0](docs/milestones/m4.md).
+See [vanilla coverage](docs/vanilla-coverage.md) for implemented mechanics and the
+[roadmap](ROADMAP.md) for Bukkit, Bedrock and later releases.
 
 Release binaries for Linux, Windows and macOS are attached to each
 [release](https://github.com/KxRazor/harpas/releases).
@@ -36,6 +39,7 @@ cargo run --release --bin harpas
 
 - [docs/](docs/README.md): one design document per subsystem, with its goals, trade-offs and sources.
 - [ROADMAP.md](ROADMAP.md): milestones in the order they are built.
+- [BACKLOG.md](BACKLOG.md) lists the next scenarios to check.
 - [CONTRIBUTING.md](CONTRIBUTING.md): how to contribute.
 - [SECURITY.md](SECURITY.md): how to report a vulnerability.
 

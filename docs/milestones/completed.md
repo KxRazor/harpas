@@ -1,0 +1,365 @@
+# Completed milestones
+
+The [roadmap](../../ROADMAP.md) lists release outcomes. This record preserves the implementation and
+test details for M0 through M3. Later gameplay work is tracked in [vanilla coverage](../vanilla-coverage.md).
+
+## M0 — Foundations
+
+**Done when:** the workspace builds in CI, contributions follow written rules, and the project's legal files
+are in place.
+
+- [x] Create the Cargo workspace with the crate layout used by the design documents (`harpas-core`,
+      `harpas-protocol-java`, `harpas-protocol-bedrock`, `harpas-nethernet`, `harpas-engine`, `harpas-jvm`,
+      `harpas-server`, …), each declaring `MIT OR Apache-2.0`.
+- [x] Add CI: build, `rustfmt`, `clippy`, tests, on Linux and Windows for every pull request and on macOS nightly.
+- [x] Write [CONTRIBUTING.md](../../CONTRIBUTING.md): how contributions are licensed ([licensing.md](../licensing.md#contributions)),
+      pull request size, tests required for behavior changes.
+- [x] Add `CHANGELOG.md` in the format described in [releases.md](../releases.md#changelog).
+- [x] Add automated license reporting for Rust dependencies, feeding `THIRD_PARTY_NOTICES.md`.
+- [x] Set up the parity CI job skeleton: download Mojang's server for tests only, after EULA acceptance in CI
+      ([parity.md](../parity.md)).
+
+## M1 — Risk prototypes
+
+**Done when:** the *(measure)* questions that decide architecture have numbers, recorded in the design
+documents.
+
+- [x] JVM bridge benchmark ([jvm.md](../jvm.md#validation)): synchronous event dispatch, FFM vs. JNI,
+      shared-memory reads, 200 simulated players.
+- [x] Temurin vs. GraalVM Community Edition comparison on the same benchmark.
+- [x] Protocol codegen prototype: generate the Java 26.1 Status and Login codecs from a schema built from
+      minecraft-data ([protocol-codecs.md](../protocol-codecs.md)); decide on ProtoDef vs. our own format.
+- [x] NetherNet prototype: HTTP signaling and WebRTC data channels, with a Bedrock 26.60 client reaching the
+      login packet ([nethernet.md](../nethernet.md)).
+- [x] Shared encoding prototype: encode and compress a chunk section once and serve it to many simulated
+      connections, measuring cost per viewer.
+- [x] Record results and update the affected documents; close or reopen design questions accordingly.
+
+## M2 — First Java connection (0.1.0)
+
+**Done when:** a vanilla Java 26.1 client joins a void world in online mode, moves around, sees other players
+and chats.
+
+- [x] Generated Java 26.1 codecs for all states ([protocol-codecs.md](../protocol-codecs.md)).
+  - [x] Configuration, with network NBT and tagged unions in the schema format.
+  - [x] Play: joining, moving, seeing other players and chatting.
+  - [x] Play: the rest of the packets whose types the schema describes, 127 of them; the 21 that need item
+        stacks, entity metadata, particles, the command tree or debug subscriptions follow the gameplay that needs them.
+- [x] Connection states, status ping and server list ([java-connection.md](../java-connection.md)).
+  - [x] Framing, Handshaking, Status and the server list, legacy ping included.
+  - [x] Login, Configuration and Play states, up to a void world.
+- [x] Online-mode authentication with Mojang's session server; offline mode.
+- [x] Logins refused with vanilla's message when `max-players` players are in Play.
+- [x] Encryption and compression following `server.properties`.
+- [x] Configuration state with registry data for 26.1.
+- [x] Abuse protection: connection limits, packet size limits, decompression limits, timeouts.
+- [x] Logic thread with the vanilla tick loop skeleton ([engine-core.md](../engine-core.md)).
+- [x] Player entity, movement validation, player list, entity tracking between players in the void world;
+      collision and vehicle movement follow with worlds and gameplay.
+- [x] Chat with signing, as in vanilla.
+- [x] `server.properties` and `harpas.toml` loading; console and `logs/latest.log`
+      ([operations.md](../operations.md)).
+- [x] Graceful shutdown on SIGTERM/SIGINT.
+
+## M3 — Worlds (0.2.0)
+
+**Done when:** a vanilla 26.1 world opens, plays and saves, and a new world generates the same terrain as
+vanilla for the same seed.
+
+- [x] Mojang EULA acceptance flow ([world.md](../world.md#mojang-eula)).
+- [x] Vanilla data provisioning from Mojang's server jar ([world.md](../world.md#vanilla-game-data)).
+- [x] Paletted chunk sections with version counters ([engine-core.md](../engine-core.md#6-chunks)).
+- [x] Anvil reading and writing, including `.mcc` files; `level.dat` and player data.
+  - [x] Region files with `.mcc` files, in the new `harpas-anvil` crate.
+  - [x] Chunk NBT to and from sections, with the block state registry.
+  - [x] `level.dat` and player data, in the 26.1 world folder layout.
+- [x] Chunk loading, saving and sending on worker threads; non-blocking autosave.
+  - [x] Load the chunk occupied by each player from an existing overworld on worker threads, and apply the
+        result on the logic thread.
+  - [x] Load and send existing chunks within each player's view distance.
+    - [x] Send existing block states, biomes, heightmaps and saved light in bounded batches.
+    - [x] Generate 26.1 block entity type IDs locally and send updates for types compared against vanilla.
+          Provisionally, generation needs Java 25 on `PATH`; if neither Java nor the generated registry is
+          present, the server starts without sending block entities.
+    - [x] Verify all 49 block entity types and representative update data against vanilla 26.1.
+  - [x] Save chunk snapshots on workers, including non-blocking autosave, unloading and shutdown.
+- [x] Make saves crash-consistent across region files and external `.mcc` chunks, including recovery and tests
+      for interruptions during each write stage.
+- [x] Vanilla-exact random generators and Java math semantics.
+- [x] World generation port: noise router, density functions, biomes, surface rules, aquifers, carvers.
+  - [x] Vanilla-exact noise primitives (`ImprovedNoise`, `PerlinNoise`, `NormalNoise`, `BlendedNoise`,
+        `SimplexNoise` and `PerlinSimplexNoise`) in `harpas-core`.
+  - [x] Worldgen data loader, density functions, `NoiseChunk`, `NoiseRouter`, `MultiNoiseBiomeSource` and 3D
+        biome zoom in `harpas-worldgen`.
+  - [x] Base terrain block filling (`final_density`), `NoiseBasedAquifer`, `OreVeinifier` and `SurfaceSystem`
+        (surface rules, conditions, badlands bands/pillars and frozen ocean icebergs).
+  - [x] Cave and canyon carvers, chunk heightmaps, `level-seed` handling and worker-pool chunk generation in
+        `harpas-engine`.
+- [x] Features and structures.
+  - [x] Feature data: `worldgen/configured_feature`, `worldgen/placed_feature` and each biome's `features`
+        lists, with `minecraft:ore` configurations (size, discard chance, rule tests and target states) and the
+        `count`, `in_square`, `height_range` and `biome` placement modifiers. Other types keep their JSON for
+        later families.
+  - [x] Ore feature placement: vanilla's vein geometry, rule tests, discard chance, height providers and random
+        consumption, compared with vanilla's own `OreFeature` on the same decoration random source
+        (`ore_feature_parity`). Ancient debris uses `scattered_ore` and follows with the Nether.
+  - [x] The FEATURES stage on chunk workers. The schedule of one chunk (global feature order per step,
+        decoration and feature seeds, the biomes of the 3x3 chunks around it, placement modifiers including
+        `rarity_filter`) is compared with vanilla's `applyBiomeDecoration` for ores.
+        Workers share proto-chunks, decorate each chunk once its neighbors reach `carvers` and hand out a
+        chunk once its neighbors have decorated, saving proto-chunks at `carvers` or `features` and resuming
+        them; final chunks match vanilla and reload unchanged (`feature_worker_parity`). New chunks always run
+        it, as in vanilla; the structures of each step are tracked under "Structures through the complete
+        FEATURES schedule".
+  - [x] Placement modifiers: all 15 types with their integer and height providers, and the block predicates
+        that need no block shapes, compared position by position with vanilla's own (`placement_parity`).
+  - [x] Block shapes and survival rules for the `solid`, `replaceable`, `would_survive` and `has_sturdy_face`
+        predicates, and the heightmaps vanilla keeps while a chunk decorates (`block_behavior_parity`).
+  - [x] Simple features: `simple_block`, the three selectors, `block_column` and `disk`, with the block state
+        providers and the survival rules of the blocks they place, compared block by block with vanilla's
+        `applyBiomeDecoration` (`feature_blocks_parity`).
+  - [x] Trees with straight and fancy trunks and blob, fancy, spruce and pine foliage, without decorators or
+        roots: free height, leaf distances in vanilla's `HashSet` order and shape updates along the tree,
+        compared with vanilla's own tree features (`tree_feature_parity`).
+  - [x] Tree decorators on the ported trees: trunk and leaf vines, cocoa, bee nests with their bees and leaf
+        litter, with the shape updates of vines and cocoa, compared with vanilla's own tree features including
+        bee nest block entities (`tree_feature_parity`).
+  - [x] Fallen trees with their stump and log decorators (`attached_to_logs`), and mushroom survival without
+        light, compared with vanilla's own features (`tree_feature_parity`, `feature_blocks_parity`).
+  - [x] Jungle, savanna and giant trees: forking, giant and mega jungle trunks, acacia, bush, jungle and mega pine
+        foliage and the `alter_ground` decorator, compared with vanilla's own tree features
+        (`tree_feature_parity`).
+  - [x] Dark oak and cherry trees and huge mushrooms, compared with vanilla's own features loaded from its data
+        pack (`tree_feature_parity`, `feature_blocks_parity`).
+  - [x] Mangroves: upwards branching trunks, random spread foliage, mangrove roots and `attached_to_leaves`,
+        compared with vanilla's own features (`tree_feature_parity`, `feature_blocks_parity`).
+  - [x] Pale oaks: `pale_moss` and `creaking_heart`, `vegetation_patch`, pale moss carpets with the region's own
+        random source, and the `DUMMY` placeholders of block entities placed by features, compared with vanilla's
+        own features (`tree_feature_parity`, `feature_blocks_parity`).
+  - [x] Azaleas: the bending trunk placer and the `root_system` feature that grows them above lush caves, with
+        rooted dirt and hanging roots, compared with vanilla's own features (`tree_feature_parity`,
+        `feature_blocks_parity`).
+  - [x] Vegetation, lakes, springs and the remaining feature families. Every Overworld feature type is placed;
+        `bonus_chest` is never generated by a dedicated server, and the Nether's and the End's follow with them.
+    - [x] Seagrass, kelp and sea pickles, with the survival rules of the blocks they place, compared with
+          vanilla's `applyBiomeDecoration` (`feature_blocks_parity`).
+    - [x] Vines and glow lichen, with `MultifaceSpreader` spreading lichen from its first face, compared with
+          vanilla's `applyBiomeDecoration` (`feature_blocks_parity`).
+    - [x] Ice spikes, packed and blue ice icebergs and blue ice, compared with vanilla's `applyBiomeDecoration`
+          (`feature_blocks_parity`).
+    - [x] Water and lava springs and underground and surface lava lakes, without the ticks they schedule,
+          compared with vanilla's `applyBiomeDecoration` (`feature_blocks_parity`).
+    - [x] Bamboo stalks and podzol patches, with bamboo and bamboo shoot survival and shape updates,
+          without the ticks they schedule, compared with vanilla's
+          own feature and `applyBiomeDecoration`, including worker generation and Anvil reloads
+          (`bamboo_feature_parity`, `feature_blocks_parity`, `feature_worker_parity`).
+    - [x] Forest rocks (`block_blob`), with 26.1's configurable block and support predicate, compared with
+          vanilla's own feature and `applyBiomeDecoration`, including worker generation and Anvil reloads
+          (`block_blob_feature_parity`, `feature_blocks_parity`, `feature_worker_parity`).
+    - [x] Desert wells, with sandstone foundations, water, slab roofs and buried suspicious sand with loot
+          metadata, compared with vanilla's own feature and `applyBiomeDecoration`, including worker generation
+          and Anvil reloads (`desert_well_feature_parity`, `feature_blocks_parity`, `feature_worker_parity`).
+    - [x] Warm ocean coral reefs: trees, claws and mushrooms, with coral plants, fans and sea pickles, compared
+          with vanilla's own features and `applyBiomeDecoration`, including worker generation and Anvil reloads
+          (`coral_feature_parity`, `feature_blocks_parity`, `feature_worker_parity`).
+    - [x] Underwater magma deposits: floor searches, directional occlusion and placement random consumption,
+          compared with vanilla's own feature and `applyBiomeDecoration`, including worker generation,
+          chunk edges and Anvil reloads (`underwater_magma_parity`, `feature_blocks_parity`, `feature_worker_parity`).
+    - [x] Surface snow and ice (`freeze_top_layer`): biome temperatures, height adjustment, snow support and
+          snowy ground, compared with vanilla's own feature in every biome, including world limits, repeated
+          placement, worker generation and Anvil reloads (`freeze_top_layer_parity`, `feature_blocks_parity`,
+          `feature_worker_parity`).
+    - [x] Small stalactites and stalagmites (`pointed_dripstone`): base patches, direction selection, height
+          and waterlogging, compared with vanilla's own feature and `applyBiomeDecoration`, including worker
+          generation and Anvil reloads (`pointed_dripstone_parity`, `feature_blocks_parity`,
+          `feature_worker_parity`).
+    - [x] Large dripstone (`large_dripstone`): cave searches, embedded and shrinking bases, radial profiles,
+          shared wind offsets and obstacle handling, compared with vanilla's own feature and
+          `applyBiomeDecoration`, including worker generation and Anvil reloads (`large_dripstone_parity`,
+          `feature_blocks_parity`, `feature_worker_parity`).
+    - [x] Dripstone clusters (`dripstone_cluster`): independent floor and ceiling searches, wet pools, layered
+          bases, biased column heights, merging tips and waterlogging, compared with vanilla's own feature and
+          `applyBiomeDecoration`, including repeated placement, worker generation and Anvil reloads
+          (`dripstone_cluster_parity`, `feature_blocks_parity`, `feature_worker_parity`).
+    - [x] Monster rooms (`monster_room`): cave validation, cobblestone walls and mossy floors, chest orientation
+          and loot seeds, and spawner species and metadata, compared with vanilla's own feature and
+          `applyBiomeDecoration`, including overlapping rooms, world limits, worker generation, chunk edges
+          and Anvil reloads (`monster_room_parity`, `feature_blocks_parity`, `feature_worker_parity`). Spawner
+          ticking and opening loot are separate gameplay tasks.
+    - [x] Lush cave clay patches and pools (`waterlogged_vegetation_patch`), with small and big dripleaves,
+          support rules, waterlogging and shape updates, compared with vanilla's own features and
+          `applyBiomeDecoration`, including repeated placement, chunk edges, world limits, worker generation
+          and Anvil reloads (`lush_vegetation_parity`, `feature_blocks_parity`, `feature_worker_parity`).
+    - [x] Amethyst geodes (`geode`): world-seeded shape noise, layered shells, cracks, directional crystals and
+          waterlogging, compared with vanilla's own feature and `applyBiomeDecoration`, including repeated
+          placement, protected blocks, world limits, worker generation, chunk edges and Anvil reloads
+          (`geode_parity`, `feature_blocks_parity`, `feature_worker_parity`). Fluid ticks are separate from placement.
+    - [x] Village block piles (`block_pile`): hay with random axes, melons, pumpkins, snow and weighted ice,
+          with support checks and dirt-path coin flips, compared with vanilla's own features, including
+          repeated placement, chunk edges and world limits (`block_pile_parity`), plus synthetic worker
+          decoration and Anvil reload tests. Calling them from village pool elements follows with jigsaw blocks.
+    - [x] Sculk patches (`sculk_patch`) and sculk veins (`multiface_growth`): the world generation sculk
+          spreader with its charge cursors, vein spreading, sculk conversion, growths, catalysts and shriekers,
+          and the general `MultifaceSpreader`, compared with vanilla's own features (`sculk_feature_parity`).
+    - [x] Fossils (`fossil`): bone templates and ore overlays buried under the ocean floor, with their processor
+          lists and empty-corner checks, compared with vanilla's own features (`fossil_feature_parity`).
+  - [x] Jigsaw structure blocks: villages, pillager outposts, ancient cities, trail ruins and trial chambers.
+    - [x] Processor lists and per-block `rule` substitutions: all six block predicates, distance and
+          axis-distance tests, positional randomness and passthrough, clear and loot NBT modifiers,
+          compared with vanilla's own processors (`rule_processor_parity`).
+    - [x] Capped rule processors: whole-template limits, world-seeded candidate shuffles, unchanged and
+          NBT-only results, integer limit providers and ordered finalizers, compared with vanilla's own
+          processor pipeline (`capped_processor_parity`). Worker template placement follows below.
+    - [x] Template block filters: `block_rot`, `protected_blocks`, `block_ignore` and `nop`, in an ordered
+          pipeline with rules and capped finalizers. All 40 shipped processor lists, original versus current
+          states, preserved NBT and placement-settings randomness are compared with vanilla's own pipeline
+          (`filter_processor_parity`). Template placement on workers follows below.
+    - [x] Template gravity processors: all six heightmaps, local heights, live-level heightmap substitutions
+          and ordered filter/rule/finalizer interactions, compared with vanilla's own pipeline
+          (`gravity_processor_parity`).
+    - [x] Template material processors: `block_age`, `blackstone_replace` and `lava_submerged_block`, with
+          tag membership, state properties, outline shapes and placement-settings randomness, compared with
+          vanilla's own pipeline (`material_processor_parity`, `gravity_processor_parity`).
+    - [x] Static rule NBT (`append_static`): recursive compound merges, JSON numeric and list types,
+          existing-NBT mutation and capped limit accounting, compared with vanilla's own ordered pipeline
+          (`static_processor_parity`).
+    - [x] Jigsaw replacement, including strict command block states, discarded SNBT validation and
+          structure-void filtering, compared with vanilla’s ordered pipeline (`jigsaw_processor_parity`).
+    - [x] Template block state rotation and mirroring, including vanilla's stair, chest, anvil, fire and
+          chorus plant exceptions, compared for every registry state (`block_transform_parity`).
+    - [x] Single and legacy single pool element placement in one chunk: implied processors, state turns,
+          chunk clipping, waterlogging, water filling, unchanged edge shapes and block entity loot seeds,
+          compared for every single element of every pool (`pool_element_parity`).
+    - [x] List and feature pool elements: lists in order with replaced block entities, and every village
+          feature placed through its placement modifiers into the generation region (`pool_element_parity`),
+          including the ancient city's sculk patches.
+    - [x] Jigsaw pieces on chunk workers: decoration-seeded random, processor pivot, clipped templates and
+          feature elements written into the region, compared in 384 chunks of nine real starts and their
+          neighbors, sculk patches included (`jigsaw_chunk_parity`).
+    - [x] Remaining capped delegates: every `capped` processor in vanilla's data has a `rule` delegate, which is
+          ported.
+  - [x] Structures through the complete FEATURES schedule and full resumption.
+    - [x] Structures placed by each decoration step before its features, with their own seeds, for every start
+          that reaches the chunk; jigsaw structures run there (`jigsaw_chunk_parity`, `feature_worker_parity`).
+    - [x] Buried treasure in `underground_structures`, saving its moved piece with the chunk's start
+          (`buried_treasure_parity`).
+    - [x] Swamp huts in `surface_structures`, saving the ground height of a new hut with its start
+          (`swamp_hut_parity`).
+    - [x] Ocean monuments in `surface_structures`, with the decoration's own stream (`monument_parity`).
+    - [x] Desert pyramids, jungle temples and igloos in `surface_structures`, reading their neighbors from the
+          decoration region, with each new pyramid's shared height fixed once from the terrain before
+          decoration and the container flags saved as vanilla saves them (`desert_pyramid_parity`,
+          `jungle_temple_parity`, `igloo_parity`).
+    - [x] Shipwrecks, ocean ruins and ruined portals in `surface_structures`, reading the terrain before
+          decoration around the chunk, with shared shipwreck heights and portal placements prepared once
+          (`shipwreck_parity`, `ocean_ruin_parity`, `ruined_portal_parity`).
+    - [x] Mineshafts in `underground_structures` after buried treasure, and strongholds in `surface_structures`,
+          leaving carvers to adapt the terrain only (`mineshaft_parity`, `stronghold_parity`).
+    - [x] Full resumption from `features`: chunks vanilla saved at `initialize_light`, whose neighbors can still
+          decorate, are resumed with the others, and chunks from `light` on are final, from a world the server
+          itself generated and completed again (`world_edge_parity`).
+  - [x] Where structures may start: structure sets, random spread and concentric ring placements, frequency
+        reduction and exclusion zones, in `harpas-worldgen`.
+  - [x] Structure starts and references for buried treasure, desert pyramids, jungle temples and swamp huts, with
+        the noise heights and biome checks every structure uses.
+  - [x] Stronghold starts: the stronghold piece layout, including the retries until it has a portal room.
+  - [x] Structure templates and template pools: sizes, bounding boxes, palettes and jigsaw blocks in every
+        rotation, and pool elements with their weights.
+  - [x] Jigsaw structure starts for villages, pillager outposts, ancient cities, trail ruins and trial chambers,
+        with their pieces' elements and junctions, pool aliases and random start heights.
+  - [x] Igloo, shipwreck and ocean ruin starts, whose pieces are whole templates turned around a pivot.
+  - [x] Ruined portal starts: setups by weight, mirrored templates and the height where three corners stand on
+        terrain.
+  - [x] Mineshaft starts of both kinds: rooms, corridors, crossings and stairs, below the sea level or up to the
+        surface in badlands.
+  - [x] Ocean monument starts: the surrounding biome volume, the saved building piece and its references.
+        Room layouts and block placement are tracked separately below.
+  - [x] Woodland mansion starts: the layout of corridors, rooms and the third floor, and its template pieces with
+        their rotations and left-right and front-back mirrors, compared with vanilla (`mansion_layout_parity`,
+        `structure_start_parity`, `block_transform_parity`).
+  - [x] Woodland mansion block placement on chunk workers: templates with both mirrors, waterlogging, the shape
+        updates of their edges and blocks, including connecting blocks and those reaching into neighboring
+        chunks, chests with loot, mob markers and cobblestone foundations, compared chunk by chunk with vanilla
+        (`mansion_parity`). Mob spawning is outside the placement test.
+  - [x] Structure terrain adaptation (`Beardifier`): rigid pieces, jigsaw junctions and all five adjustment
+        modes, connected to chunk generation and compared against vanilla.
+  - [x] Structure terrain adaptation on the chunk workers, with a shared bounded cache of starts, saved-neighbor
+        starts, Anvil starts/references and piece placement metadata, and worker terrain/persistence parity tests.
+  - [x] Buried treasure block placement on chunk workers: foundation search, surrounding fill, chest orientation,
+        loot metadata and final piece bounds, with vanilla placement/resumption and Anvil reload comparisons.
+  - [x] Swamp hut block placement on chunk workers: ground height, rotated walls and roof, support columns and
+        fence postprocessing, with vanilla placement/resumption, chunk-boundary and Anvil reload comparisons.
+        The placement test leaves the saved witch and cat flags unchanged and skips spawning.
+  - [x] Desert pyramid block placement on chunk workers: shared lowest ground height, foundations, rotated
+        blocks, four loot chests, TNT trap and archaeology cellar, with chunk-boundary, saved-neighbor, Anvil
+        reload and vanilla placement/resumption comparisons. Chest flags stay deferred until FEATURES is complete.
+  - [x] Jungle temple block placement on chunk workers: average ground height, rotated cobblestone/mossy
+        blocks, tripwire traps, redstone puzzle, loot chests and dispensers, with vanilla placement/resumption,
+        chunk-boundary, saved-neighbor and Anvil reload comparisons. Container flags stay deferred until
+        FEATURES is complete. Mechanism ticking is separate.
+  - [x] Igloo block placement on chunk workers: rotated templates, entrance height, ladder shafts, basement
+        blocks, block entity data and chest loot metadata, with vanilla placement/replay, chunk-boundary,
+        saved-neighbor and Anvil reload comparisons. Entity spawning and full FEATURES resumption remain pending.
+  - [x] Shipwreck block placement on chunk workers: shared source-first ocean/beached heights, rotated
+        templates and palettes, waterlogging, stair/fence/door shapes and chest loot metadata, with vanilla placement/replay,
+        chunk-boundary, saved-neighbor and Anvil reload comparisons, including a chunk shared with buried
+        treasure. Full FEATURES resumption remains pending.
+  - [x] Cold and warm ocean ruin block placement on chunk workers: rotated templates, ocean-floor fitting,
+        positional deterioration, capped archaeology, waterlogged chests and loot metadata, with vanilla
+        placement/replay, chunk-boundary, saved-neighbor, reversed-request and Anvil reload comparisons.
+        Drowned spawning and full FEATURES resumption remain pending.
+  - [x] Overworld ruined portal block placement on chunk workers: mirrored and rotated templates, positional
+        decay, waterlogging, netherrack spread and drip columns, vines/leaves and chest loot metadata, with
+        vanilla placement/replay, world-limit, saved-neighbor, reversed-request and Anvil reload comparisons.
+        Complete FEATURES-stage resumption remains pending.
+  - [x] Normal and badlands mineshaft block placement on chunk workers: rooms, crossings, stairs, corridors,
+        floor supports and hanging chains, rails, cobwebs, torches and cave-spider spawner metadata, with
+        vanilla placement/replay, partial floors, liquid/biome checks, world limits, shared decoration streams,
+        saved neighbors, reversed requests and Anvil reload comparisons. Spawner flags remain deferred at
+        `carvers`. Chest minecarts, spawner ticking and full FEATURES resumption remain pending.
+  - [x] Stronghold block placement on chunk workers: corridors, prisons, crossings, stairs, libraries and portal
+        rooms, rotated doors and decorations, chest loot metadata, portal eyes and silverfish spawner data,
+        with vanilla placement/replay, chunk-boundary, world-limit, saved-neighbor, reversed-request and Anvil
+        reload comparisons. Workers retain incoming chest/spawner flags at `carvers`. Spawner ticking and
+        full FEATURES resumption remain pending.
+  - [x] Ocean monument internal room layouts: the connected cell graph, treasure core, fitted rooms, wings and
+        penthouse, with all orientations, designs, random consumption and reconstruction from saved building
+        records compared against vanilla. Block placement is tracked separately below.
+  - [x] Ocean monument exterior placement API: outer wings, entrance, facade, roof, stepped walls, terrain
+        clearing and foundations, with block and heightmap comparisons against vanilla, all orientations,
+        chunk edges, world limits and saved-record pass replays.
+  - [x] Ocean monument interior placement API: all eleven room types, treasure core, sponge rooms, both wing
+        designs and penthouse, with individual rooms and complete monument passes compared against vanilla:
+        blocks, six heightmaps, decoration random consumption, rotations, chunk edges, world limits and
+        saved-record replays. The complete FEATURES stage and elder guardian spawning remain pending.
+  - [x] Ocean monument blocks generated on chunk workers: exterior and all internal rooms in every chunk
+        intersecting the saved bounds, with the five-block clearing clipped to each, using vanilla's
+        monument decoration stream (index 6, step 4) and keeping the single saved building record.
+        Worker chunks, reversed request order and Anvil reloads are compared with the direct API, and
+        complete passes block by block with vanilla. Elder guardians, scheduled fluid ticks and the
+        complete FEATURES stage remain pending.
+- [x] Light engine port.
+  - [x] Sky and block light for generated chunks, with per-state emission and dampening from the block registry,
+        one-chunk border propagation and vanilla's saved-light parity harness. Generated chunks are lit when
+        sent; their carver records keep no light so vanilla can still run features and light.
+  - [x] Run light on the worker pool: the workers light each chunk once its neighbors are loaded, and again when
+        a chunk of its volume changes. See [live lighting](../vanilla-coverage.md#lighting) for block changes.
+  - [x] Save light at the `light` stage: a final chunk that ran FEATURES is saved with the light the workers
+        computed, `isLightOn` and vanilla's `light` status, so vanilla keeps the light and spawns its mobs, and
+        the server's own light on the same chunks matches it (`world_edge_parity`).
+- [x] Parity harness: block-by-block generation comparison against vanilla.
+  - [x] Whole Overworld chunks through carvers, without structures, for every biome. Later stages join the
+        comparison as they are ported.
+  - [x] Whole chunks through carvers with terrain adaptation around villages, ancient cities, trail ruins and
+        trial chambers, including neighboring chunks; their structure blocks are compared separately
+        (`jigsaw_chunk_parity`).
+- [x] Run the parity harnesses in CI: a reduced sample on pull requests and the full one on `main`
+      ([parity.md](../parity.md#running-the-comparisons)).
+- [x] Make `parity against vanilla` a required check.
+- [x] Shared Java chunk encoding cache: complete compressed columns shared between viewers, bounded by
+      retained bytes and entry count, invalidated by chunk/light snapshots and compression settings, with
+      concurrent-viewer, content-change, reload and cipher-stream tests.
+- [x] Round-trip test: vanilla → Harpas → vanilla with no differences: every chunk of a vanilla world, at every
+      status, rewritten whole by the server, holds what vanilla saved, and vanilla reopens it without chunk errors
+      (`round_trip_parity`).
+- [x] Older and newer world detection with clear errors.

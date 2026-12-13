@@ -1,0 +1,1 @@
+- Support placement, hand toggling, redstone power and Survival/Creative removal for wooden and copper doors and trapdoors, and verify two-player shared shelter building against vanilla 26.1 (`harpas-engine`, `harpas-server`).

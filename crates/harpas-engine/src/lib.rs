@@ -1646,7 +1646,9 @@ impl Game {
         };
         let mut flags = neighbor::UPDATE_ALL;
         if player.player.profile.game_mode == player::GameMode::Creative
-            && harpas_core::block::block_states().name(state) == Some(redstone::IRON_DOOR)
+            && harpas_core::block::block_states()
+                .name(state)
+                .is_some_and(redstone::is_door)
         {
             flags |= neighbor::UPDATE_SUPPRESS_DROPS;
         }

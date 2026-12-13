@@ -108,6 +108,12 @@ See the [engine design](engine-core.md) for the order of changes within a tick.
 - [x] Iron doors place both halves with the same facing, hinge and initial power. Power at either height
       opens them. Java placement, clicks and removal of a half or its support are compared with vanilla
       (`iron_door_parity`).
+- [x] Hand-openable doors and trapdoors (wooden and copper variants) place, pair hinges across door types,
+      toggle by hand from either half without consuming held items, allow sneak-placing against them, react
+      to redstone and preserve manual overrides while powered, schedule water ticks when waterlogged, and
+      drop once on Survival removal or none in Creative. Two-player shelter placement, use and Survival
+      removal (planks, stone, stairs, double slabs, glass, fence, doors and trapdoors) are compared with
+      vanilla (`shelter_parity`).
 - [x] Note blocks take their instrument from the block below or a head above, and play through block
       events queued for their phase of the tick. Placement, tuning clicks, redstone power and hits in
       Survival are compared with vanilla, sounds and block events included (`note_block_parity`).

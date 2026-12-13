@@ -28,10 +28,7 @@ use crate::inventory::{self, ItemStack};
 use crate::item_data::ItemCodec;
 use crate::neighbor::step;
 use crate::note_block::NOTE_BLOCK;
-use crate::redstone::{
-    self, COMPARATOR, IRON_DOOR, IRON_TRAPDOOR, LAMP, LEVER, OBSERVER, REPEATER, TORCH, WALL_TORCH,
-    WIRE,
-};
+use crate::redstone::{self, COMPARATOR, LAMP, LEVER, OBSERVER, REPEATER, TORCH, WALL_TORCH, WIRE};
 use crate::world::World;
 use crate::{Game, neighbor, player};
 
@@ -336,6 +333,20 @@ impl Game {
                     }
                     return Placed::No;
                 }
+                Some(door) if redstone::is_door(door) && redstone::can_open_by_hand(door) => {
+                    if let Some(world) = &mut self.world {
+                        world.toggle_door(hit, clicked);
+                    }
+                    return Placed::No;
+                }
+                Some(trapdoor)
+                    if redstone::is_trapdoor(trapdoor) && redstone::can_open_by_hand(trapdoor) =>
+                {
+                    if let Some(world) = &mut self.world {
+                        world.toggle_trapdoor(hit, clicked);
+                    }
+                    return Placed::No;
+                }
                 Some(WIRE) if mode != player::GameMode::Adventure => {
                     if self
                         .world
@@ -443,8 +454,8 @@ impl Game {
         if !can_place {
             return Placed::No;
         }
-        if block_states().name(block) == Some(IRON_DOOR) {
-            return self.place_iron_door(block, &context);
+        if block_states().name(block).is_some_and(redstone::is_door) {
+            return self.place_door(block, &context);
         }
         let Some(state) = self.placement_state(block, &context) else {
             return Placed::No;
@@ -472,7 +483,7 @@ impl Game {
         Placed::Yes
     }
 
-    fn place_iron_door(&mut self, block: u32, context: &Context) -> Placed {
+    fn place_door(&mut self, block: u32, context: &Context) -> Placed {
         let pos = context.pos;
         let above = step(pos, Direction::Up);
         let world = self.world.as_ref().unwrap();
@@ -497,7 +508,7 @@ impl Game {
         };
         let lower_door = |pos| {
             let state = self.block_at(pos);
-            block_states().name(state) == Some(IRON_DOOR)
+            block_states().name(state).is_some_and(redstone::is_door)
                 && property(state, "half") == Some("lower")
         };
         let balance = obstructed(right_pos) - obstructed(left_pos);
@@ -646,7 +657,7 @@ impl Game {
                 &[("lit", if powered { "true" } else { "false" })],
             ));
         }
-        if name == IRON_TRAPDOOR {
+        if redstone::is_trapdoor(name) {
             let (facing, half) = if !context.replace_clicked
                 && !matches!(context.face, Direction::Up | Direction::Down)
             {

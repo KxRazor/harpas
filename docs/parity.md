@@ -208,23 +208,33 @@ This table is the base of the parity report published with every release ([relea
 
 ### In CI
 
-The Parity workflow (`.github/workflows/parity.yml`) runs:
+The [Parity workflow](../.github/workflows/parity.yml) selects the comparisons by event.
 
-- on every pull request that changes `crates/`, `ci/`, `Cargo.toml`, `Cargo.lock` or the workflow itself;
-- on every push to `main`, whatever changed;
-- by hand, with another Minecraft version as input.
+| Event | Harnesses | Sample |
+|---|---|---|
+| Pull request changing only root Markdown files, `docs/` or `changelog.d/` | Skip | — |
+| Pull request changing recognized crate inputs | Changed crates and all crates that depend on them | Reduced |
+| Other pull requests, including shared code, manifests and CI | All | Reduced |
+| Push to `main` | All | Full |
+| Manual run | All | Full by default, with a choice of sample and Minecraft version |
 
-Pull requests compare a **reduced sample**, one seed and smaller areas, set by `HARPAS_PARITY_SAMPLE=reduced`, for a
-quick answer. Every other run compares the **full sample**, so a difference that only the full sample shows is found on
-`main` after merging.
+For pull requests, [ci/parity.py](../ci/parity.py) checks both sides of renames. It recognizes source, tests,
+data and schemas in the engine, server, Anvil, worldgen, Java and Java protocol crates. The
+[nextest `rdeps` filter](https://nexte.st/docs/filtersets/reference/) includes transitive dependents.
+For example, an engine change also runs the server comparisons. Any unrecognized input selects all harnesses.
+The [fork exception](#mojang-eula) still applies. The reduced sample uses fewer seeds and smaller areas
+(`HARPAS_PARITY_SAMPLE=reduced`).
 
-Four runners each build the harnesses and list the selected tests with [cargo-nextest](https://nexte.st).
-`ci/parity-shard.py` assigns each test, longest estimate first, to the shard with the smallest total.
-`ci/parity-seconds.tsv` holds estimates from a reduced run. A new case uses its binary's estimate,
-or 25 seconds for a new binary. The `parity` profile keeps running after a failure so one run reports
-every difference. Long comparisons can be split by seed, as in `structure_start_parity`.
-The check `parity against vanilla` passes when every shard passes, or when the pull request changes nothing that
-is compared.
+One runner builds a [nextest archive](https://nexte.st/docs/ci-features/archiving/) and lists its tests,
+including ignored ones. Only the comparison runners download Mojang's server. Each restores the archive
+in the same workspace path so the integration tests can launch the compiled Harpas binary.
+
+Pull requests use up to eight runners, targeting four minutes of tests per runner at four test threads.
+Pushes and manual runs use four runners. The planner assigns the longest remaining case to the lightest
+shard using [measured times](../ci/parity-seconds.tsv). New cases use their binary's median or 25 seconds
+for a new binary. World loading and the cow following wheat each run alone on their shard to limit timing
+variation. Other shards continue after a failure. The required check `parity against vanilla` fails if
+selection fails, an expected build or shard fails or is skipped, or a shard selects no tests.
 
 For the first ten gameplay PRs using the new shards, record the time to the first relevant comparison,
 the elapsed time until all required checks pass, and any rerun caused by scenario setup or synchronization.

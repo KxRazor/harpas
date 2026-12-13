@@ -30,9 +30,9 @@ use crate::container_storage::new_tag;
 use crate::furnace::{FURNACE, Furnace};
 use crate::note_block::NOTE_BLOCK;
 use crate::redstone::{
-    COMPARATOR, IRON_DOOR, IRON_TRAPDOOR, LAMP, OBSERVER, REPEATER, TORCH, WALL_TORCH, WIRE,
-    button_id, input_direction, is_diode, powered_switch, pressure_plate_id,
-    supports_pressure_plate, supports_wire, torch_support,
+    COMPARATOR, LAMP, OBSERVER, REPEATER, TORCH, WALL_TORCH, WIRE, button_id, input_direction,
+    is_diode, is_door, is_trapdoor, powered_switch, pressure_plate_id, supports_pressure_plate,
+    supports_wire, torch_support,
 };
 use crate::world::{ChunkState, World};
 
@@ -328,7 +328,7 @@ impl World {
         }
         if flags & UPDATE_KNOWN_SHAPE == 0 && recursion > 0 {
             let suppress_door_drop =
-                old_name == Some(IRON_DOOR) && flags & UPDATE_SUPPRESS_DROPS != 0;
+                old_name.is_some_and(is_door) && flags & UPDATE_SUPPRESS_DROPS != 0;
             let flags = flags & !(UPDATE_NEIGHBORS | UPDATE_SUPPRESS_DROPS);
             for direction in UPDATE_SHAPE_ORDER {
                 if self.block_state(pos) != Some(state) {
@@ -340,7 +340,7 @@ impl World {
                     && self
                         .block_state(target)
                         .and_then(|state| block_states().name(state))
-                        == Some(IRON_DOOR)
+                        .is_some_and(is_door)
                 {
                     flags | UPDATE_SUPPRESS_DROPS
                 } else {
@@ -564,8 +564,8 @@ impl World {
         };
         match block_states().name(state) {
             Some(LAMP) => self.update_lamp(pos, state),
-            Some(IRON_DOOR) => self.update_iron_door(pos, state),
-            Some(IRON_TRAPDOOR) => self.update_iron_trapdoor(pos, state),
+            Some(name) if is_door(name) => self.update_door(pos, state),
+            Some(name) if is_trapdoor(name) => self.update_trapdoor(pos, state),
             Some(NOTE_BLOCK) => self.note_block_neighbor_changed(pos, state),
             Some(WIRE) => self.wire_neighbor_changed(pos, state),
             Some(REPEATER) => self.repeater_neighbor_changed(pos, state),
@@ -591,20 +591,12 @@ impl World {
         }
         let is_plate = name.and_then(pressure_plate_id).is_some();
         let is_button = name.and_then(button_id).is_some();
+        let is_door_or_trapdoor = name.is_some_and(|name| is_door(name) || is_trapdoor(name));
         if !matches!(
             name,
-            Some(
-                CHEST
-                    | IRON_DOOR
-                    | IRON_TRAPDOOR
-                    | NOTE_BLOCK
-                    | WIRE
-                    | TORCH
-                    | WALL_TORCH
-                    | REPEATER
-                    | COMPARATOR
-            )
-        ) && !is_plate
+            Some(CHEST | NOTE_BLOCK | WIRE | TORCH | WALL_TORCH | REPEATER | COMPARATOR)
+        ) && !is_door_or_trapdoor
+            && !is_plate
             && !is_button
             && !self.neighborhood_loaded(update.pos)
         {

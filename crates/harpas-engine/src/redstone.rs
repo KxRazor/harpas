@@ -26,8 +26,8 @@ pub(crate) const STONE_PRESSURE_PLATE: &str = "minecraft:stone_pressure_plate";
 const LIGHT_WEIGHTED_PRESSURE_PLATE: &str = "minecraft:light_weighted_pressure_plate";
 const HEAVY_WEIGHTED_PRESSURE_PLATE: &str = "minecraft:heavy_weighted_pressure_plate";
 pub(crate) const LAMP: &str = "minecraft:redstone_lamp";
-pub(crate) const IRON_DOOR: &str = "minecraft:iron_door";
-pub(crate) const IRON_TRAPDOOR: &str = "minecraft:iron_trapdoor";
+const IRON_DOOR: &str = "minecraft:iron_door";
+const IRON_TRAPDOOR: &str = "minecraft:iron_trapdoor";
 pub(crate) const WIRE: &str = "minecraft:redstone_wire";
 pub(crate) const TORCH: &str = "minecraft:redstone_torch";
 pub(crate) const WALL_TORCH: &str = "minecraft:redstone_wall_torch";
@@ -221,6 +221,18 @@ pub(crate) fn input_direction(state: u32) -> Direction {
     property(state, "facing")
         .and_then(Direction::from_name)
         .expect("a directional redstone component has a facing")
+}
+
+pub(crate) fn is_door(name: &str) -> bool {
+    name.ends_with("_door")
+}
+
+pub(crate) fn is_trapdoor(name: &str) -> bool {
+    name.ends_with("_trapdoor")
+}
+
+pub(crate) fn can_open_by_hand(name: &str) -> bool {
+    name != IRON_DOOR && name != IRON_TRAPDOOR
 }
 
 pub(crate) fn is_diode(name: Option<&str>) -> bool {
@@ -600,18 +612,11 @@ impl World {
             _ => 0..16,
         };
         let reacts_to_signal = |state| {
+            let name = block_states().name(state);
             matches!(
-                block_states().name(state),
-                Some(
-                    WIRE | LAMP
-                        | IRON_DOOR
-                        | IRON_TRAPDOOR
-                        | TORCH
-                        | WALL_TORCH
-                        | REPEATER
-                        | COMPARATOR
-                )
-            )
+                name,
+                Some(WIRE | LAMP | TORCH | WALL_TORCH | REPEATER | COMPARATOR)
+            ) || name.is_some_and(|name| is_door(name) || is_trapdoor(name))
         };
         let mut positions = Vec::new();
         for section in &chunk.sections {
@@ -659,8 +664,8 @@ impl World {
                     }
                 }
                 Some(LAMP) => self.update_lamp(pos, state),
-                Some(IRON_DOOR) => self.update_iron_door(pos, state),
-                Some(IRON_TRAPDOOR) => self.update_iron_trapdoor(pos, state),
+                Some(name) if is_door(name) => self.update_door(pos, state),
+                Some(name) if is_trapdoor(name) => self.update_trapdoor(pos, state),
                 Some(COMPARATOR) => self.comparator_neighbor_changed(pos, state),
                 Some(REPEATER) => {
                     let new = self.repeater_shape(pos, state);
@@ -816,7 +821,7 @@ impl World {
         }
     }
 
-    pub(crate) fn update_iron_trapdoor(&mut self, pos: BlockPos, state: u32) {
+    pub(crate) fn update_trapdoor(&mut self, pos: BlockPos, state: u32) {
         let Some(powered) = self.has_signal(pos, true) else {
             return;
         };
@@ -832,6 +837,20 @@ impl World {
         }
     }
 
+    pub(crate) fn toggle_trapdoor(&mut self, pos: BlockPos, state: u32) {
+        let open = if property(state, "open") == Some("true") {
+            "false"
+        } else {
+            "true"
+        };
+        let new = with(state, &[("open", open)]);
+        if self.set_block(pos, new, UPDATE_CLIENTS, UPDATE_LIMIT)
+            && property(new, "waterlogged") == Some("true")
+        {
+            self.schedule_fluid_tick(pos, FluidType::Water, FluidType::Water.tick_delay());
+        }
+    }
+
     pub(crate) fn door_signal(&self, first: BlockPos, second: BlockPos) -> Option<bool> {
         match (self.has_signal(first, true), self.has_signal(second, true)) {
             (Some(true), _) | (_, Some(true)) => Some(true),
@@ -840,7 +859,7 @@ impl World {
         }
     }
 
-    pub(crate) fn update_iron_door(&mut self, pos: BlockPos, state: u32) {
+    pub(crate) fn update_door(&mut self, pos: BlockPos, state: u32) {
         let direction = if property(state, "half") == Some("lower") {
             Direction::Up
         } else {
@@ -857,6 +876,21 @@ impl World {
         self.set_block(
             pos,
             with(state, &[("powered", powered), ("open", powered)]),
+            UPDATE_CLIENTS,
+            UPDATE_LIMIT,
+        );
+    }
+
+    pub(crate) fn toggle_door(&mut self, pos: BlockPos, state: u32) {
+        let open = if property(state, "open") == Some("true") {
+            "false"
+        } else {
+            "true"
+        };
+        // The vertical shape update copies this state to the other half.
+        self.set_block(
+            pos,
+            with(state, &[("open", open)]),
             UPDATE_CLIENTS,
             UPDATE_LIMIT,
         );

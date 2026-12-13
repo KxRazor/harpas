@@ -6369,13 +6369,7 @@ mod tests {
         // Not where the player stands, nor a block whose placement is not ported.
         place(&mut game, "minecraft:stone", at(8, -52, 8), Face::Up, top);
         assert_eq!(block(&game, at(8, -51, 8)), state("minecraft:air", &[]));
-        place(
-            &mut game,
-            "minecraft:oak_door",
-            at(11, -52, 6),
-            Face::Up,
-            top,
-        );
+        place(&mut game, "minecraft:anvil", at(11, -52, 6), Face::Up, top);
         assert_eq!(block(&game, at(11, -51, 6)), state("minecraft:air", &[]));
 
         // A floor lever powers a lamp beside its support and consumes the click even with a lamp in hand.
@@ -9512,5 +9506,218 @@ mod tests {
         world.entities.remove(new);
         world.flush().unwrap();
         assert_eq!(read_chunk(&dir, 0, 0).unwrap().unwrap(), root);
+    }
+
+    #[test]
+    fn wooden_doors_and_trapdoors_place_toggle_and_suppress_creative_drops() {
+        use crate::inventory::{HOTBAR, ItemStack};
+        use harpas_core::block_behavior::Face;
+        use harpas_core::item::items;
+        use serde_json::json;
+
+        let folder = Folder::new();
+        let chunk = ChunkPos { x: 0, z: 0 };
+        save(&folder, &[(chunk, DATA_VERSION)]);
+        let mut loot = crate::loot::LootTables::default();
+        loot.insert(
+            "minecraft:oak_door",
+            &json!({
+                "pools": [{
+                    "rolls": 1,
+                    "entries": [{
+                        "type": "minecraft:item",
+                        "name": "minecraft:oak_door",
+                        "conditions": [{
+                            "condition": "minecraft:block_state_property",
+                            "block": "minecraft:oak_door",
+                            "properties": {"half": "lower"}
+                        }]
+                    }]
+                }]
+            }),
+        )
+        .unwrap();
+        loot.insert(
+            "minecraft:oak_trapdoor",
+            &json!({
+                "pools": [{
+                    "rolls": 1,
+                    "entries": [{"type": "minecraft:item", "name": "minecraft:oak_trapdoor"}]
+                }]
+            }),
+        )
+        .unwrap();
+        let mut world = World::open(&folder.0, BIOMES).unwrap();
+        world.set_shape_updates(shape_updates());
+        world.loot = Some(Arc::new(loot));
+
+        let (sender, _received) = crate::player::output_channel();
+        let mut game = Game {
+            pending: Vec::new(),
+            players: Vec::new(),
+            online_players: Arc::default(),
+            world: Some(world),
+            viewers: Vec::new(),
+            stop: None,
+        };
+        game.join(
+            1,
+            Profile {
+                game_mode: GameMode::Survival,
+                ..profile()
+            },
+            (2, 2),
+            false,
+            sender,
+            None,
+        );
+        wait_until(|| {
+            game.players[0].awaiting_chunk_batch = false;
+            tick(&mut game, 1);
+            game.players[0].sent_chunks.contains(&chunk)
+        });
+        game.players[0].awaiting_teleport = None;
+        game.players[0].player.position = crate::player::Position {
+            x: 6.5,
+            y: -51.0,
+            z: 9.5,
+            yaw: 180.0,
+            on_ground: true,
+            ..Default::default()
+        };
+        let state = |name: &str, properties: &[(&str, &str)]| {
+            block_states()
+                .state(name, properties.iter().copied())
+                .unwrap()
+                .0
+        };
+        let stack = |name: &str, count| ItemStack {
+            item: items().id(name).unwrap(),
+            count,
+            ..Default::default()
+        };
+        let at = |x, y, z| BlockPos { x, y, z };
+        let floor = |x, z| at(x, -52, z);
+        for x in 4..=9 {
+            for z in 5..=9 {
+                let world = game.world.as_mut().unwrap();
+                world.set_block_state(floor(x, z), state("minecraft:stone", &[]));
+                world.set_block_state(at(x, -51, z), state("minecraft:air", &[]));
+                world.set_block_state(at(x, -50, z), state("minecraft:air", &[]));
+            }
+        }
+        game.players[0].inventory.slots[HOTBAR] = stack("minecraft:oak_door", 4);
+        game.players[0].inventory.slots[HOTBAR + 1] = stack("minecraft:spruce_door", 2);
+        game.players[0].inventory.slots[HOTBAR + 2] = stack("minecraft:oak_trapdoor", 4);
+        game.players[0].inventory.slots[HOTBAR + 3] = stack("minecraft:oak_planks", 4);
+
+        // Place two oak doors side by side (forming opposite hinges) and a spruce door next to them.
+        game.use_item_on(0, false, floor(5, 7), Face::Up, [0.25, 1.0, 0.5], 1);
+        game.use_item_on(0, false, floor(6, 7), Face::Up, [0.25, 1.0, 0.5], 2);
+        game.players[0].inventory.selected = 1;
+        game.use_item_on(0, false, floor(7, 7), Face::Up, [0.25, 1.0, 0.5], 3);
+        let door = |kind, half, hinge, open, powered| {
+            state(
+                kind,
+                &[
+                    ("facing", "north"),
+                    ("half", half),
+                    ("hinge", hinge),
+                    ("open", open),
+                    ("powered", powered),
+                ],
+            )
+        };
+        assert_eq!(
+            game.block_at(at(5, -51, 7)),
+            door("minecraft:oak_door", "lower", "left", "false", "false")
+        );
+        assert_eq!(
+            game.block_at(at(6, -51, 7)),
+            door("minecraft:oak_door", "lower", "right", "false", "false")
+        );
+        assert_eq!(
+            game.block_at(at(7, -51, 7)),
+            door("minecraft:spruce_door", "lower", "right", "false", "false")
+        );
+
+        // Clicking the upper half opens both halves without consuming the held item.
+        game.players[0].inventory.selected = 3;
+        game.use_item_on(0, false, at(5, -50, 7), Face::South, [0.5, 0.5, 1.0], 4);
+        assert_eq!(
+            game.block_at(at(5, -51, 7)),
+            door("minecraft:oak_door", "lower", "left", "true", "false")
+        );
+        assert_eq!(
+            game.block_at(at(5, -50, 7)),
+            door("minecraft:oak_door", "upper", "left", "true", "false")
+        );
+        assert_eq!(game.players[0].inventory.slots[HOTBAR + 3].count, 4);
+
+        // Sneaking with a block in hand places against the door instead of toggling it.
+        game.players[0].secondary_use = true;
+        game.use_item_on(0, false, at(5, -51, 7), Face::South, [0.5, 0.5, 1.0], 5);
+        game.players[0].secondary_use = false;
+        assert_eq!(
+            game.block_at(at(5, -51, 8)),
+            state("minecraft:oak_planks", &[])
+        );
+        assert_eq!(
+            game.block_at(at(5, -51, 7)),
+            door("minecraft:oak_door", "lower", "left", "true", "false")
+        );
+
+        // Breaking the upper half in Survival drops exactly one door; in Creative it drops none.
+        game.destroy_block(0, at(5, -50, 7));
+        assert_eq!(game.block_at(at(5, -51, 7)), state("minecraft:air", &[]));
+        assert_eq!(game.block_at(at(5, -50, 7)), state("minecraft:air", &[]));
+        assert_eq!(game.world.as_ref().unwrap().entities.order.len(), 1);
+        game.players[0].player.profile.game_mode = GameMode::Creative;
+        game.destroy_block(0, at(6, -50, 7));
+        assert_eq!(game.block_at(at(6, -51, 7)), state("minecraft:air", &[]));
+        assert_eq!(game.world.as_ref().unwrap().entities.order.len(), 1);
+
+        // A waterlogged wooden trapdoor toggles open and schedules a water fluid tick.
+        let trapdoor = at(8, -51, 7);
+        game.world
+            .as_mut()
+            .unwrap()
+            .set_block_state(trapdoor, state("minecraft:water", &[("level", "0")]));
+        game.players[0].inventory.selected = 2;
+        game.use_item_on(0, false, floor(8, 7), Face::Up, [0.5, 1.0, 0.5], 6);
+        assert_eq!(
+            game.block_at(trapdoor),
+            state(
+                "minecraft:oak_trapdoor",
+                &[
+                    ("facing", "south"),
+                    ("half", "bottom"),
+                    ("open", "false"),
+                    ("powered", "false"),
+                    ("waterlogged", "true"),
+                ],
+            )
+        );
+        game.use_item_on(0, false, trapdoor, Face::Up, [0.5, 1.0, 0.5], 7);
+        assert_eq!(
+            game.block_at(trapdoor),
+            state(
+                "minecraft:oak_trapdoor",
+                &[
+                    ("facing", "south"),
+                    ("half", "bottom"),
+                    ("open", "true"),
+                    ("powered", "false"),
+                    ("waterlogged", "true"),
+                ],
+            )
+        );
+        assert!(
+            game.world
+                .as_ref()
+                .unwrap()
+                .fluid_ticks
+                .has_scheduled(crate::fluid::FluidType::Water, trapdoor)
+        );
     }
 }

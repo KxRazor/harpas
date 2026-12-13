@@ -3,6 +3,9 @@
 Scope: how Harpas stores worlds, where it gets vanilla's game data (world generation, recipes, loot tables,
 tags, structures), and how it generates and saves chunks. Parity with vanilla is covered in
 [parity.md](parity.md). The tick loop and in-memory storage are covered in [engine-core.md](engine-core.md).
+The [M4 scenarios](milestones/m4.md) cover Overworld Survival. The [roadmap](../ROADMAP.md) schedules
+Nether and End travel for M7. Structure-specific mobs, loot and ticks follow the
+[gameplay coverage inventory](vanilla-coverage.md#further-coverage).
 
 Status: in progress. The [Mojang EULA](#mojang-eula) acceptance and [vanilla game data](#vanilla-game-data)
 provisioning are implemented; both happen on every start, since every start needs the vanilla game data.
@@ -608,7 +611,7 @@ and the owner **accepts it once**:
     least one non-air block in each foundation column's two supporting layers. It places the sandstone basin,
     water cross, pillars and slab roof, then chooses one block under the water in each of the two buried layers
     for suspicious sand. Their block entities carry the `minecraft:archaeology/desert_well` loot table and
-    position-based seeds, as in vanilla; brushing and loot generation follow in M4. `desert_well_feature_parity`
+    position-based seeds, as in vanilla. Brushing and loot generation are pending. `desert_well_feature_parity`
     compares blocks, four live heightmaps, block entity NBT, results and random consumption in 320 placements
     across five seeds with both legacy and Xoroshiro sources, including rejected supports, partial foundations,
     obstructions, chunk borders, replaced containers and world limits. A natural well crossing a chunk edge is
@@ -683,7 +686,7 @@ and the owner **accepts it once**:
     sources, with different opening counts, partial and non-opaque supports, liquids, existing containers and
     spawners, chunk borders and world limits. A natural room crossing a chunk edge participates in decoration
     and worker comparisons, including chest and spawner NBT against vanilla and Anvil reloads. Spawner ticking
-    and loot opening follow in M4.
+    is pending. Opening dungeon chests is covered by `chest_parity`.
     `harpas_worldgen::vegetation_patch` also places `waterlogged_vegetation_patch`: after replacing the ground,
     it collects positions enclosed below and on all four sides by sturdy faces, fills them with water and grows
     vegetation in that water, in a fresh Java `HashSet`'s iteration order. Lush caves' clay patches and pools
@@ -691,7 +694,7 @@ and the owner **accepts it once**:
     or vegetation ground while in source water, and only the halves replacing water are waterlogged. A pool also
     waterlogs the first block of a big dripleaf column. Shape updates break unsupported small dripleaves and big
     leaves, turn a leaf below another leaf into a stem and keep unsupported stems until their scheduled tick,
-    which follows in M4 along with fluid ticks. `lush_vegetation_parity` compares blocks, four live heightmaps,
+    which is outside the placement test. `lush_vegetation_parity` compares blocks, four live heightmaps,
     results and random tails on controlled floors, including holes, partial supports, flooded and obstructed
     origins, repeated placement, chunk edges and world limits, and compares survival and shape updates against
     every block state. The natural decoration and worker comparisons require both dripleaves and waterlogged
@@ -706,7 +709,7 @@ and the owner **accepts it once**:
     and protected blocks, different water fillings, decorations with horizontal or hopper facing properties,
     lenient codec defaults, chunk borders and world limits.
     A natural geode crossing into its eastern neighbor participates in decoration and worker comparisons,
-    including Anvil reloads. Fluid ticks requested beside cracks follow in M4.
+    including Anvil reloads. Fluid ticks requested beside cracks are outside the comparison.
     `harpas_worldgen::block_pile` places village piles of hay, melons, pumpkins, snow and ice in two layers,
     only in air with a sturdy top face below, or a successful coin flip above dirt paths. Hay's
     `rotated_block_provider` draws X, Y or Z from the block's default state, discarding other configured
@@ -809,8 +812,8 @@ and the owner **accepts it once**:
     placed update against each other, which can reshape blocks in the neighboring chunks, and then every placed
     block updates against all its neighbors. Data markers then place chests facing the turned marker direction
     with the mansion's loot table, drawing their loot seeds after those of the template's own chests, and turn
-    the markers of the evokers, vindicators and allays inside the chunk into air; the mobs follow with
-    gameplay in M4. Once every piece is placed, cobblestone fills each column below the lowest floor down to
+    the markers of the evokers, vindicators and allays inside the chunk into air. Spawning those mobs is
+    pending. Once every piece is placed, cobblestone fills each column below the lowest floor down to
     the first block that is neither air nor liquid. `mansion_parity` places four natural mansions of two seeds
     chunk by chunk on their carved terrain, 120 chunks (30 on pull requests), and compares every block, the
     blocks reshaped beside each chunk, the chests and banners and the decoration random with vanilla's own
@@ -846,7 +849,7 @@ and the owner **accepts it once**:
     all piece types and designs, four orientations, negative and world-limit coordinates, chunk edges, mixed terrain, sea levels and
     vertical clipping. Second passes reconstruct rooms from saved building records without changing their
     NBT. No internal children are persisted. Scheduled fluid ticks and the complete FEATURES schedule
-    remain pending; elder guardian spawning follows in M4 and is suppressed in the probe.
+    remain pending. The probe suppresses elder guardian spawning.
   - Chunk workers place ocean monuments in their chunk's decoration, in `surface_structures`
     (`StructureStart::place_monument`), with the exterior first and then the internal rooms.
     `StructureStart::place_monument_in_chunk` does the same for direct placements. The decoration stream is
@@ -859,7 +862,7 @@ and the owner **accepts it once**:
     engine's `monument_parity` checks that worker chunks saved at `carvers` hold the records but none of the
     monument's blocks in either request order, and compares chunks decorated without features, and their
     Anvil reloads, with the direct API. Elder guardians
-    and scheduled fluid ticks follow in M4.
+    and scheduled fluid ticks remain pending.
   - `Beardifier::for_starts` collects the rigid pieces and jigsaw junctions of supplied referenced starts, in
     their supplied order, with vanilla's chunk-distance checks. It supports `none`, `bury`, `beard_thin`,
     `beard_box` and `encapsulate`, including jigsaw ground-level offsets and junctions on terrain-matching pieces.
@@ -889,7 +892,7 @@ and the owner **accepts it once**:
     (`StructureStart::place_swamp_hut`), so the ground height includes the features of the earlier steps, as
     vanilla's does: average `MOTION_BLOCKING_NO_LEAVES` ground height saved as `HPos`, oriented walls and roof corners, support columns through replaceable blocks and fence positions
     marked for postprocessing. Unwritten interior blocks and the saved `Witch`/`Cat` flags stay unchanged;
-    spawning those entities belongs to M4. New huts fit inside their source chunk. A saved, height-adjusted
+    spawning those entities is pending. New huts fit inside their source chunk. A saved, height-adjusted
     piece crossing a boundary also places its intersection in neighboring chunks without copying its start.
     `swamp_hut_parity` compares every block, all six heightmaps, saved starts and postprocessing in 92 synthetic
     cases covering all orientations, terrain, supports and four-chunk pieces. It also compares two actual
@@ -922,7 +925,8 @@ and the owner **accepts it once**:
     saved `HPos`, randomized cobblestone/mossy cobblestone, rotated stairs and mechanisms, tripwire traps,
     vines and the piston/lever puzzle. Two chests and two dispensers save their loot tables and decoration-seeded
     loot without rolling items. New temples fit in their source chunk; saved pieces can place intersections
-    across boundaries, reading the decoration region when orienting chests. Mechanism ticking belongs to M4.
+    across boundaries, reading the decoration region when orienting chests. The comparison covers placement
+    of the mechanisms and leaves their ticking to gameplay tests.
     `jungle_temple_parity` compares every block, all six heightmaps, block entity NBT, saved starts and
     postprocessing in 208 synthetic chunks across two seeds, then compares their replays after vanilla loads
     Harpas records. Cases cover every rotation and container flag, slopes, water, negative coordinates,
@@ -952,8 +956,8 @@ and the owner **accepts it once**:
     that decorate without features, Anvil reloads and repeated placement; each worker chunk must match vanilla
     given its neighbors either before or after their own decoration, including the neighboring blocks that
     its edge updates reshape. A saved, decorated neighbor with an
-    altered entrance column checks that its terrain controls the height. Pull requests use one seed. Entity spawning remains for M4; other structure types
-    remain unplaced.
+    altered entrance column checks that its terrain controls the height. Pull requests use one seed.
+    Entity spawning remains pending.
   - Chunk workers place ocean and beached shipwrecks in their chunk's decoration, in `surface_structures`
     (`StructureStart::place_prepared_shipwreck`), using the owner's 20 templates and their
     palettes. Height sampling uses the unrotated footprint at the template origin, even when the hull turns
@@ -990,7 +994,7 @@ and the owner **accepts it once**:
     the whole piece with a world-seeded positional stream and converts up to five sand or gravel blocks before
     clipping to the target chunk. Their loot tables and seeds are retained without rolling items. Chest
     markers run independently of deterioration, retaining water and using the chunk's structure decoration
-    stream for loot seeds. Drowned markers remain deferred to M4.
+    stream for loot seeds. Spawning drowned at the markers remains pending.
     `ocean_ruin_parity` compares every block, all six heightmaps, block entity NBT, saved records and
     postprocessing in 2,320 placements and replays across two seeds. It covers all 48 templates and rotations,
     slopes, coasts, ice, waterlogged terrain, negative coordinates, chunk boundaries and vertical world
@@ -1036,8 +1040,8 @@ and the owner **accepts it once**:
     biomes stored in the decoration region, as vanilla's `WorldGenRegion` does. Floor support and solid-render checks differ for slabs, stairs, leaves and glass.
     Each structure type shares one decoration-seeded stream across all its starts, in a new chunk's native
     reference-set iteration order. Spider corridors write cave-spider
-    spawner NBT and save their `hps` flag as vanilla does. Chest minecart entities and loot remain with M4; their placement
-    draws and rail blocks are already preserved. The light engine and spawner ticking are separate tasks.
+    spawner NBT and save their `hps` flag as vanilla does. Chest minecart entities and loot remain pending.
+    Their placement draws and rail blocks are already preserved. The light engine and spawner ticking are separate tasks.
     `mineshaft_parity` compares every block, all six heightmaps, postprocessing, saved records and spawner
     data in 558 synthetic chunks and their replays, including both types, all rotations, multiple references
     and reference-set growth, partial floors, liquids, blocked biomes, chunk edges and vertical limits.
@@ -1054,7 +1058,7 @@ and the owner **accepts it once**:
     partial blocks; chests on a chunk edge read their neighbors from the terrain before decoration, which the
     start source resolves only for the positions they need, preferring saved terrain. Portal rooms place lava, stairs, bars and all twelve independently drawn eyes,
     including an active portal when every frame has an eye, and save silverfish spawner data. Spawner ticking
-    follows in M4. The `Chest` and `Mob` flags are saved as vanilla saves them.
+    remains pending. The `Chest` and `Mob` flags are saved as vanilla saves them.
     `stronghold_parity` compares blocks, six final-block heightmaps, block entities, postprocessing and saved
     records in 5,472 placements and replays across two seeds: every piece type and rotation, all door types,
     crossing/library variants, air, liquids, caves, chunk boundaries and vertical limits, including individual
@@ -1099,8 +1103,8 @@ and the owner **accepts it once**:
     memory; chunks generated again next to decorated ones that were saved can then differ at the border.
 - **Parallel:** missing chunks are generated through carvers on the bounded worker pool; a proto-chunk saved
   before it decorates keeps status `minecraft:carvers`, so either Harpas or vanilla can continue the later
-  stages. Every structure is placed in
-  decoration, so a chunk saved at `carvers` has none of their blocks yet; a hut's witch and cat are left for vanilla or M4. Pyramid and
+  stages. Every structure is placed in decoration, so a chunk saved at `carvers` has none of their blocks
+  yet. A hut's witch and cat are left for vanilla to spawn. Pyramid and
   temple container flags are saved as vanilla saves them, since a decorated chunk is never placed again.
   Igloo pass replays also match vanilla, including its height changing when the existing roof raises the
   entrance's `WORLD_SURFACE_WG` height. Shipwreck replays retain their saved height. A beached replay skips
@@ -1138,8 +1142,8 @@ and the owner **accepts it once**:
     light after it is read back. Shutdown waits for the light of every such chunk whose neighbors are loaded.
     Chunks at `carvers`, and chunks at `features` in a world that does not decorate, whose neighbors may still
     decorate, are saved without light.
-  - Light updates for live block changes (M4), which now light the whole chunk again, remain to be done. A
-    chunk saved at `light` is read as saved; until then its light is not computed again after a change.
+  - Workers relight affected chunks after live block changes. Comparing the timing of those updates
+    with vanilla remains open in [lighting coverage](vanilla-coverage.md#lighting).
 - **Pregeneration:** a command to generate an area ahead of time, using the same pipeline
   ([qol.md](qol.md#world-pregeneration)).
 

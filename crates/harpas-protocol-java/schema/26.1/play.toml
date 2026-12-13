@@ -1,8 +1,9 @@
 # Play state: the game itself.
 #
 # Partial: every packet except 13 that carry item stacks and their data components, entity metadata
-# or debug subscriptions. Those come with the gameplay that uses them (ROADMAP.md,
-# M4) and are pending; the inventory packets carry item stacks whose component values are kept as bytes. Limits follow minecraft.wiki's "Java Edition protocol/Packets". Angles sent as one byte
+# or debug subscriptions. Those come with the gameplay that uses them (docs/vanilla-coverage.md).
+# Inventory packets carry item stacks whose component values are kept as bytes.
+# Limits follow minecraft.wiki's "Java Edition protocol/Packets". Angles sent as one byte
 # are 1/256 of a turn. Text components are network NBT.
 
 partial = true

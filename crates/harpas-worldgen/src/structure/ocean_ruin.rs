@@ -23,7 +23,7 @@ impl StructureStart {
     }
 
     /// Places cold or warm ruins in one chunk. Neighbors supply carved or saved terrain; drowned
-    /// spawning follows in M4. Returns the resulting chest and archaeology block entities.
+    /// spawning remains pending. Returns the resulting chest and archaeology block entities.
     pub fn place_ocean_ruin_in_chunk(
         &mut self,
         chunk: &mut GeneratedChunk,

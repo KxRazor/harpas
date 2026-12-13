@@ -46,7 +46,7 @@ impl StructureStart {
     /// five-block exterior clearing is clipped to the target chunk and does not reach chunks outside
     /// those bounds. The stream is seeded like vanilla's `applyBiomeDecoration` for
     /// `minecraft:monument` (index 6, step 4). The saved record is not changed and no elder
-    /// guardians are spawned; they follow in M4.
+    /// guardians are spawned.
     pub fn place_monument_in_chunk(&self, chunk: &mut GeneratedChunk, seed: i64, sea_level: i32) {
         let mut random = WorldgenRandom::new(XoroshiroRandom::new(0));
         let decoration =

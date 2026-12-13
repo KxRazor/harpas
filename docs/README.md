@@ -1,7 +1,11 @@
 # Harpas documentation
 
 One document per integration. Each one states its scope, goals, design, trade-offs, open questions and how
-it will be validated, with sources for every external claim. The build order is in [ROADMAP.md](../ROADMAP.md).
+it will be validated, with sources for every external claim.
+
+The [roadmap](../ROADMAP.md) sets the release order. See the [M4 acceptance scenarios](milestones/m4.md)
+for 0.3.0, the [backlog](../BACKLOG.md) for the next work, [vanilla coverage](vanilla-coverage.md) for
+individual gameplay behaviors and [completed milestones](milestones/completed.md) for M0–M3.
 
 | Document | Scope | Status |
 |---|---|---|

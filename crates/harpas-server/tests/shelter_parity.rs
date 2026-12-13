@@ -1,9 +1,12 @@
-//! Compare two Java Survival players building, using and removing a shared shelter on both servers.
+//! Compare two Java Survival players building, using and removing a shared shelter on both servers, and lighting
+//! it with torches across a restart.
 
 #[allow(dead_code)]
 mod gameplay;
 mod reference;
 
+use std::collections::HashMap;
+use std::ffi::OsStr;
 use std::io::Write as _;
 use std::path::Path;
 use std::thread;
@@ -20,7 +23,7 @@ use harpas_core::nbt::{Compound, List, Nbt};
 use harpas_java::offline_uuid;
 use harpas_protocol_java::codec;
 use harpas_protocol_java::v26_1::play::{self, BlockFace, BlockPos, clientbound::Packet};
-use reference::{Folder, Reference};
+use reference::{Folder, Reference, Server};
 
 const BUILDER_A: &str = "BuilderA";
 const BUILDER_B: &str = "BuilderB";
@@ -64,6 +67,8 @@ struct Builder {
     pos: [f64; 3],
     slots: Vec<play::ItemStack>,
     sequence: i32,
+    /// The block light of each section the client was sent, by chunk and section index from one below the world.
+    light: HashMap<(i32, i32, i32), Vec<u8>>,
 }
 
 impl Builder {
@@ -75,6 +80,7 @@ impl Builder {
             pos: [0.5, -60.0, 0.5],
             slots: Vec::new(),
             sequence: 0,
+            light: HashMap::new(),
         };
         let mut positioned = false;
         let mut chunk_zero = false;
@@ -116,43 +122,7 @@ impl Builder {
             let Ok(packet) = decode_packet(&bytes) else {
                 continue;
             };
-            match &packet {
-                Packet::KeepAlive(keep_alive) => {
-                    play_packet(
-                        &mut self.client,
-                        play::serverbound::KeepAlive { id: keep_alive.id },
-                    );
-                }
-                Packet::ChunkBatchFinished(_) => {
-                    play_packet(
-                        &mut self.client,
-                        play::serverbound::ChunkBatchReceived {
-                            chunks_per_tick: 25.0,
-                        },
-                    );
-                }
-                Packet::SynchronizePlayerPosition(pos) => {
-                    self.pos = [pos.x, pos.y, pos.z];
-                    play_packet(
-                        &mut self.client,
-                        play::serverbound::ConfirmTeleportation {
-                            teleport_id: pos.teleport_id,
-                        },
-                    );
-                    play_packet(&mut self.client, play::serverbound::PlayerLoaded);
-                }
-                Packet::SetContainerContent(content) if content.window_id == 0 => {
-                    self.slots = content.slots.clone();
-                }
-                Packet::SetContainerSlot(update) if update.window_id == 0 => {
-                    if let Ok(slot) = usize::try_from(update.slot)
-                        && slot < self.slots.len()
-                    {
-                        self.slots[slot] = update.item.clone();
-                    }
-                }
-                _ => {}
-            }
+            self.handle(&packet);
             if let Some(value) = check(&packet, &self.slots) {
                 return value;
             }
@@ -298,35 +268,7 @@ impl Builder {
             let Ok(packet) = decode_packet(&bytes) else {
                 continue;
             };
-            match &packet {
-                Packet::KeepAlive(keep_alive) => {
-                    play_packet(
-                        &mut self.client,
-                        play::serverbound::KeepAlive { id: keep_alive.id },
-                    );
-                }
-                Packet::SynchronizePlayerPosition(pos) => {
-                    self.pos = [pos.x, pos.y, pos.z];
-                    play_packet(
-                        &mut self.client,
-                        play::serverbound::ConfirmTeleportation {
-                            teleport_id: pos.teleport_id,
-                        },
-                    );
-                    play_packet(&mut self.client, play::serverbound::PlayerLoaded);
-                }
-                Packet::SetContainerContent(content) if content.window_id == 0 => {
-                    self.slots = content.slots.clone();
-                }
-                Packet::SetContainerSlot(update) if update.window_id == 0 => {
-                    if let Ok(slot) = usize::try_from(update.slot)
-                        && slot < self.slots.len()
-                    {
-                        self.slots[slot] = update.item.clone();
-                    }
-                }
-                _ => {}
-            }
+            self.handle(&packet);
             for (pos, state) in block_updates(&packet) {
                 if expected.iter().any(|&(want_pos, _)| want_pos == pos) {
                     let desc = block_states()
@@ -361,23 +303,10 @@ impl Builder {
             let Ok(packet) = decode_packet(&bytes) else {
                 continue;
             };
+            self.handle(&packet);
             match &packet {
-                Packet::KeepAlive(keep_alive) => {
-                    play_packet(
-                        &mut self.client,
-                        play::serverbound::KeepAlive { id: keep_alive.id },
-                    );
-                }
                 Packet::SynchronizePlayerPosition(pos) => {
                     events.push(format!("tp({:.2},{:.2},{:.2})", pos.x, pos.y, pos.z));
-                    self.pos = [pos.x, pos.y, pos.z];
-                    play_packet(
-                        &mut self.client,
-                        play::serverbound::ConfirmTeleportation {
-                            teleport_id: pos.teleport_id,
-                        },
-                    );
-                    play_packet(&mut self.client, play::serverbound::PlayerLoaded);
                 }
                 Packet::PickupItem(p) => {
                     events.push(format!(
@@ -391,19 +320,11 @@ impl Builder {
                         s.entity_id, s.entity_type, s.x, s.y, s.z
                     ));
                 }
-                Packet::SetContainerContent(content) if content.window_id == 0 => {
-                    self.slots = content.slots.clone();
-                }
                 Packet::SetContainerSlot(update) if update.window_id == 0 => {
                     events.push(format!(
                         "slot({} id={} x{})",
                         update.slot, update.item.item, update.item.count
                     ));
-                    if let Ok(slot) = usize::try_from(update.slot)
-                        && slot < self.slots.len()
-                    {
-                        self.slots[slot] = update.item.clone();
-                    }
                 }
                 _ => {}
             }
@@ -429,6 +350,104 @@ impl Builder {
             "{}: timed out waiting for {stage}; counts={actual:?}, inv={inv:?}, pos={:?}, events={events:?}",
             self.label, self.pos
         );
+    }
+
+    /// What a client does with every packet: answers keep-alives, chunk batches and teleports, and tracks its
+    /// inventory and block light.
+    fn handle(&mut self, packet: &Packet) {
+        match packet {
+            Packet::KeepAlive(keep_alive) => {
+                play_packet(
+                    &mut self.client,
+                    play::serverbound::KeepAlive { id: keep_alive.id },
+                );
+            }
+            Packet::ChunkBatchFinished(_) => {
+                play_packet(
+                    &mut self.client,
+                    play::serverbound::ChunkBatchReceived {
+                        chunks_per_tick: 25.0,
+                    },
+                );
+            }
+            Packet::SynchronizePlayerPosition(pos) => {
+                self.pos = [pos.x, pos.y, pos.z];
+                play_packet(
+                    &mut self.client,
+                    play::serverbound::ConfirmTeleportation {
+                        teleport_id: pos.teleport_id,
+                    },
+                );
+                play_packet(&mut self.client, play::serverbound::PlayerLoaded);
+            }
+            Packet::SetContainerContent(content) if content.window_id == 0 => {
+                self.slots = content.slots.clone();
+            }
+            Packet::SetContainerSlot(update) if update.window_id == 0 => {
+                if let Ok(slot) = usize::try_from(update.slot)
+                    && slot < self.slots.len()
+                {
+                    self.slots[slot] = update.item.clone();
+                }
+            }
+            _ => {}
+        }
+        self.record_light(packet);
+    }
+
+    fn record_light(&mut self, packet: &Packet) {
+        let (x, z, light) = match packet {
+            Packet::ChunkDataAndUpdateLight(chunk) => (chunk.x, chunk.z, &chunk.light),
+            Packet::UpdateLight(update) => (update.chunk_x, update.chunk_z, &update.light),
+            _ => return,
+        };
+        let set = |mask: &[i64], index: usize| {
+            mask.get(index / 64)
+                .is_some_and(|bits| bits >> (index % 64) & 1 != 0)
+        };
+        let mut layers = light.block_light.iter();
+        for index in 0..light
+            .block_light_mask
+            .len()
+            .max(light.empty_block_light_mask.len())
+            * 64
+        {
+            if set(&light.block_light_mask, index) {
+                let layer = layers.next().expect("a block light layer per mask bit");
+                self.light.insert((x, z, index as i32), layer.clone());
+            } else if set(&light.empty_block_light_mask, index) {
+                self.light.insert((x, z, index as i32), vec![0; 2048]);
+            }
+        }
+    }
+
+    fn block_light(&self, pos: BlockPos) -> u8 {
+        // Light sections start one below the world's lowest section, -4.
+        let key = (pos.x >> 4, pos.z >> 4, (pos.y >> 4) + 5);
+        self.light.get(&key).map_or(0, |layer| nibble(layer, pos))
+    }
+
+    fn expect_light(&mut self, stage: &str, expected: &[(BlockPos, u8)]) {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            let actual: Vec<_> = expected
+                .iter()
+                .map(|&(pos, _)| (pos, self.block_light(pos)))
+                .collect();
+            if actual == expected {
+                return;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "{}: light for {stage} is {actual:?}, expected {expected:?}",
+                self.label
+            );
+            self.pump(
+                &format!("light for {stage}, now {actual:?}"),
+                Duration::from_secs(15),
+                |_, _| Some(()),
+            );
+        }
     }
 
     fn start_and_finish_dig(&mut self, position: BlockPos) {
@@ -458,6 +477,12 @@ impl Builder {
 fn expect_both(a: &mut Builder, b: &mut Builder, stage: &str, expected: &[(BlockPos, u32)]) {
     a.expect_blocks(stage, expected);
     b.expect_blocks(stage, expected);
+}
+
+/// The light level at `pos` in a section's 2048-byte layer of half-bytes, ordered by y, then z, then x.
+fn nibble(layer: &[u8], pos: BlockPos) -> u8 {
+    let index = ((pos.y & 15) << 8 | (pos.z & 15) << 4 | (pos.x & 15)) as usize;
+    layer[index / 2] >> (index % 2 * 4) & 15
 }
 
 fn block_updates(packet: &Packet) -> Vec<(BlockPos, u32)> {
@@ -1099,6 +1124,145 @@ fn run_shelter_scenario(port: u16, label: &str) {
     b.sync();
 }
 
+/// BuilderA lights the base from the lane north of it while BuilderB watches. Both are in the base's chunk, whose
+/// light neither server sends them: vanilla sends light only for the chunks at a player's view edge, and the client
+/// lights the others itself from the blocks it is sent.
+const TORCH_A: [f64; 3] = [6.5, -60.0, 2.5];
+
+/// The light around the torches left burning when the servers stop, in the base's chunk and its neighbors.
+const LIT: [(BlockPos, u8); 9] = [
+    (BlockPos { x: 4, y: -60, z: 5 }, 14),
+    (BlockPos { x: 8, y: -60, z: 4 }, 14),
+    (BlockPos { x: 6, y: -60, z: 4 }, 12),
+    (BlockPos { x: 6, y: -60, z: 8 }, 9),
+    (BlockPos { x: 8, y: -60, z: 0 }, 10),
+    (
+        BlockPos {
+            x: -1,
+            y: -60,
+            z: 5,
+        },
+        9,
+    ),
+    (
+        BlockPos {
+            x: -1,
+            y: -60,
+            z: 4,
+        },
+        8,
+    ),
+    (
+        BlockPos {
+            x: 4,
+            y: -60,
+            z: -1,
+        },
+        8,
+    ),
+    (
+        BlockPos {
+            x: 8,
+            y: -60,
+            z: -1,
+        },
+        9,
+    ),
+];
+
+fn final_torches() -> [(BlockPos, u32); 2] {
+    [
+        (LIT[0].0, block_state("minecraft:torch", &[])),
+        (
+            LIT[1].0,
+            block_state("minecraft:wall_torch", &[("facing", "west")]),
+        ),
+    ]
+}
+
+fn run_torch_scenario(port: u16, label: &str) {
+    let mut a = Builder::join(port, label, BUILDER_A, HOME_A);
+    let mut b = Builder::join(port, label, BUILDER_B, HOME_B);
+    let at = |x, y, z| BlockPos { x, y, z };
+    let air = block_state("minecraft:air", &[]);
+    let torch = block_state("minecraft:torch", &[]);
+    a.walk_to(TORCH_A);
+
+    // BuilderA lights the floor with a torch, and both players see it.
+    a.select(0); // torch
+    a.use_on(at(4, -61, 5), BlockFace::Top, [0.5, 1.0, 0.5]);
+    expect_both(&mut a, &mut b, "place torch", &[(at(4, -60, 5), torch)]);
+
+    // A soul torch on the side of a stone block gives off less light.
+    a.select(1); // soul_torch
+    a.use_on(at(9, -60, 1), BlockFace::West, [0.0, 0.5, 0.5]);
+    expect_both(
+        &mut a,
+        &mut b,
+        "place soul wall torch",
+        &[(
+            at(8, -60, 1),
+            block_state("minecraft:soul_wall_torch", &[("facing", "west")]),
+        )],
+    );
+
+    // BuilderA takes the torch back: only the soul torch's light remains.
+    a.start_and_finish_dig(at(4, -60, 5));
+    expect_both(&mut a, &mut b, "break torch", &[(at(4, -60, 5), air)]);
+    a.walk_segment([4.5, -60.0, 5.5]);
+    a.expect_counts("collect torch", &[("minecraft:torch", 8)]);
+    a.walk_segment(TORCH_A);
+
+    // BuilderA mines the wall: the soul torch drops with it and the base goes dark.
+    a.select(2); // iron_pickaxe
+    a.start_and_finish_dig(at(9, -60, 1));
+    expect_both(
+        &mut a,
+        &mut b,
+        "break the soul torch's wall",
+        &[(at(9, -60, 1), air), (at(8, -60, 1), air)],
+    );
+    a.walk_segment([8.5, -60.0, 1.5]);
+    a.expect_counts("collect soul torch", &[("minecraft:soul_torch", 4)]);
+    a.walk_segment([9.5, -60.0, 1.5]);
+    a.expect_counts("collect cobblestone", &[("minecraft:cobblestone", 1)]);
+    a.walk_segment(TORCH_A);
+
+    // BuilderA lights the base again for the restart: a torch on the floor and one on the other wall.
+    a.select(0);
+    a.use_on(at(4, -61, 5), BlockFace::Top, [0.5, 1.0, 0.5]);
+    a.use_on(at(9, -60, 4), BlockFace::West, [0.0, 0.5, 0.5]);
+    expect_both(&mut a, &mut b, "relight", &final_torches());
+
+    a.sync();
+    b.sync();
+}
+
+/// Each position's block light as saved.
+fn saved_light(server: &Path, positions: &[BlockPos]) -> Vec<u8> {
+    let region = dimension_dir(&server.join("world"), "minecraft:overworld").join("region");
+    positions
+        .iter()
+        .map(|&pos| {
+            let nbt = read_chunk(&region, pos.x >> 4, pos.z >> 4)
+                .unwrap()
+                .unwrap();
+            let (chunk, _) = Chunk::read(nbt, &["minecraft:plains"]).unwrap();
+            let layer = chunk
+                .sections
+                .iter()
+                .find(|section| i32::from(section.y) == pos.y >> 4)
+                .and_then(|section| match section.rest.get("BlockLight") {
+                    Some(Nbt::ByteArray(bytes)) => {
+                        Some(bytes.iter().map(|&b| b as u8).collect::<Vec<_>>())
+                    }
+                    _ => None,
+                });
+            layer.map_or(0, |layer| nibble(&layer, pos))
+        })
+        .collect()
+}
+
 fn saved_blocks(server: &Path, positions: &[BlockPos]) -> Vec<String> {
     let region = dimension_dir(&server.join("world"), "minecraft:overworld").join("region");
     let nbt = read_chunk(&region, 0, 0).unwrap().unwrap();
@@ -1229,4 +1393,82 @@ fn shared_shelter_matches_vanilla() {
         saved_inventory(&harpas, BUILDER_B),
         saved_inventory(&vanilla, BUILDER_B)
     );
+}
+
+#[test]
+#[ignore = "needs Mojang's server: docs/parity.md#locally"]
+fn torch_light_matches_vanilla_across_a_restart() {
+    let Reference { jar, eula } = Reference::required();
+    let folder = Folder::new("torch-light");
+    let vanilla = folder.0.join("vanilla");
+    let harpas = folder.0.join("harpas");
+    let [port, other] = flat_survival_servers(&vanilla, &harpas, &eula, "normal");
+    let mut reference = start_flat_vanilla(&jar, &vanilla, false);
+    writeln!(
+        reference.child.stdin.as_mut().unwrap(),
+        "forceload add 0 0\n\
+         setworldspawn 6 -60 8\n\
+         fill 2 -61 2 10 -61 10 stone\n\
+         setblock 9 -60 1 stone\n\
+         setblock 9 -60 4 stone\n\
+         save-all flush"
+    )
+    .unwrap();
+    reference.wait_for("Saved the game");
+    for dir in [&vanilla, &harpas] {
+        write_survival_inventory(
+            dir,
+            BUILDER_A,
+            &[
+                (0, "minecraft:torch", 8),
+                (1, "minecraft:soul_torch", 4),
+                (2, "minecraft:iron_pickaxe", 1),
+            ],
+        );
+        write_survival_inventory(dir, BUILDER_B, &[]);
+    }
+    let mut server = start_flat_harpas(&jar, &vanilla, &harpas);
+    thread::scope(|scope| {
+        let v = scope.spawn(|| run_torch_scenario(port, "vanilla"));
+        let h = scope.spawn(|| run_torch_scenario(other, "harpas"));
+        v.join().unwrap();
+        h.join().unwrap();
+    });
+    stop(&mut reference);
+    stop(&mut server);
+
+    // The area is unloaded with the servers: the torches and their light are saved alike.
+    let positions = final_torches().map(|(pos, _)| pos);
+    assert_eq!(
+        saved_blocks(&harpas, &positions),
+        saved_blocks(&vanilla, &positions)
+    );
+    let lit = LIT.map(|(pos, _)| pos);
+    assert_eq!(saved_light(&vanilla, &lit), LIT.map(|(_, level)| level));
+    assert_eq!(saved_light(&harpas, &lit), LIT.map(|(_, level)| level));
+
+    // Loaded again, the area is sent to a rejoining player with the same light.
+    let mut reference = Server::start(
+        OsStr::new("java"),
+        &[
+            OsStr::new("-Xmx1G"),
+            OsStr::new("-jar"),
+            jar.as_os_str(),
+            OsStr::new("nogui"),
+        ],
+        &vanilla,
+    );
+    reference.wait_for("Done (");
+    let mut server = Server::start(OsStr::new(env!("CARGO_BIN_EXE_harpas")), &[], &harpas);
+    server.wait_for("Done (");
+    thread::scope(|scope| {
+        for (port, label) in [(port, "vanilla-rejoin"), (other, "harpas-rejoin")] {
+            scope.spawn(move || {
+                let mut a = Builder::join(port, label, BUILDER_A, HOME_A);
+                a.expect_light("rejoin", &LIT);
+            });
+        }
+    });
+    stop(&mut reference);
+    stop(&mut server);
 }

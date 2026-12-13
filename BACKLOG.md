@@ -17,7 +17,7 @@ to restore hunger and breeding cows with wheat are separate features with their 
 
 | Order | Scenario | First result to record | Existing tests to start from |
 |---|---|---|---|
-| 1 | [First home](docs/milestones/m4.md#m42--a-shared-base) | Torches, buckets, light/fluid updates across reload, shared chest/furnace and bed respawn after restart (shelter build verified by `shelter_parity`) | `world_loading`, `light_parity`, `chest_parity` |
+| 1 | [First home](docs/milestones/m4.md#m42--a-shared-base) | Buckets, fluid updates across reload, shared chest/furnace and bed respawn after restart (shelter build, torches and their saved and reloaded light verified by `shelter_parity`). Light sent to a second client at its view edge is blocked: with view distance 2, Harpas tracks a 5×5 square of chunks, while vanilla also tracks the chunks three away | `world_loading`, `light_parity`, `chest_parity` |
 | 2 | [First farm](docs/milestones/m4.md#m43--a-sustainable-food-supply) | Wheat can be harvested, replanted and made into bread that restores hunger | `random_tick_parity`, `commands_parity` |
 | 3 | [First night](docs/milestones/m4.md#m44--day-night-and-creatures) | Record the first hostile encounter, then check [death and respawn](docs/milestones/m4.md#m45--combat-death-and-recovery) | `creature_parity`, `commands_parity` |
 | 4 | [Persistent server](docs/milestones/m4.md#m47--multiplayer-and-release) | Two players exchange items, restart and recover the correct inventories and shared storage | `player_inventory_parity`, `item_entity_parity`, `world_loading` |

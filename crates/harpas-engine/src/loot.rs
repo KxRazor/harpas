@@ -1105,8 +1105,12 @@ impl LootTables {
     }
 
     /// The table of a block, by its name.
+    /// A block's loot table. Wall-mounted torches, signs, banners, heads and coral fans have none of their own and
+    /// drop like their standing forms (`dropsLike`), whose names lack `wall_`.
     pub(crate) fn block(&self, name: &str) -> Option<&LootTable> {
-        self.blocks.get(name)
+        self.blocks
+            .get(name)
+            .or_else(|| self.blocks.get(&name.replacen("wall_", "", 1)))
     }
 }
 
@@ -1115,6 +1119,31 @@ mod tests {
     use super::*;
     use harpas_core::random::LegacyRandom;
     use serde_json::json;
+
+    #[test]
+    fn wall_blocks_drop_like_their_standing_forms() {
+        let mut tables = LootTables::default();
+        let drops_itself = |name: &str| json!({"pools": [{"rolls": 1, "entries": [{"type": "minecraft:item", "name": name}]}]});
+        tables
+            .insert("minecraft:torch", &drops_itself("minecraft:torch"))
+            .unwrap();
+        tables
+            .insert(
+                "minecraft:soul_torch",
+                &drops_itself("minecraft:soul_torch"),
+            )
+            .unwrap();
+        for (wall, standing) in [
+            ("minecraft:wall_torch", "minecraft:torch"),
+            ("minecraft:soul_wall_torch", "minecraft:soul_torch"),
+        ] {
+            assert!(std::ptr::eq(
+                tables.block(wall).unwrap(),
+                tables.block(standing).unwrap()
+            ));
+        }
+        assert!(tables.block("minecraft:cobblestone_wall").is_none());
+    }
 
     fn state(name: &str, properties: &[(&str, &str)]) -> u32 {
         block_states()

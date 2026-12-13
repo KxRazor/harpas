@@ -9720,4 +9720,110 @@ mod tests {
                 .has_scheduled(crate::fluid::FluidType::Water, trapdoor)
         );
     }
+
+    #[test]
+    fn torches_place_on_floors_and_walls_and_break_with_their_support() {
+        use crate::inventory::{HOTBAR, ItemStack};
+        use harpas_core::block_behavior::Face;
+        use harpas_core::item::items;
+
+        let folder = Folder::new();
+        let chunk = ChunkPos { x: 0, z: 0 };
+        save(&folder, &[(chunk, DATA_VERSION)]);
+        let mut world = World::open(&folder.0, BIOMES).unwrap();
+        world.set_shape_updates(shape_updates());
+        let (sender, _received) = crate::player::output_channel();
+        let mut game = Game {
+            pending: Vec::new(),
+            players: Vec::new(),
+            online_players: Arc::default(),
+            world: Some(world),
+            viewers: Vec::new(),
+            stop: None,
+        };
+        game.join(
+            1,
+            Profile {
+                game_mode: GameMode::Survival,
+                ..profile()
+            },
+            (2, 2),
+            false,
+            sender,
+            None,
+        );
+        wait_until(|| {
+            game.players[0].awaiting_chunk_batch = false;
+            tick(&mut game, 1);
+            game.players[0].sent_chunks.contains(&chunk)
+        });
+        game.players[0].awaiting_teleport = None;
+        game.players[0].player.position = crate::player::Position {
+            x: 6.5,
+            y: -51.0,
+            z: 9.5,
+            yaw: 180.0,
+            on_ground: true,
+            ..Default::default()
+        };
+        let state = |name: &str, properties: &[(&str, &str)]| {
+            block_states()
+                .state(name, properties.iter().copied())
+                .unwrap()
+                .0
+        };
+        let at = |x, y, z| BlockPos { x, y, z };
+        let air = state("minecraft:air", &[]);
+        let stone = state("minecraft:stone", &[]);
+        for x in 4..=9 {
+            for z in 5..=8 {
+                let world = game.world.as_mut().unwrap();
+                world.set_block_state(at(x, -52, z), stone);
+                world.set_block_state(at(x, -51, z), air);
+            }
+        }
+        game.world
+            .as_mut()
+            .unwrap()
+            .set_block_state(at(8, -51, 6), stone);
+        for (slot, name) in [
+            "minecraft:torch",
+            "minecraft:soul_torch",
+            "minecraft:copper_torch",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            game.players[0].inventory.slots[HOTBAR + slot] = ItemStack {
+                item: items().id(name).unwrap(),
+                count: 4,
+                ..Default::default()
+            };
+        }
+
+        // A click on a floor places a standing torch and uses up one item.
+        game.use_item_on(0, false, at(5, -52, 6), Face::Up, [0.5, 1.0, 0.5], 1);
+        assert_eq!(game.block_at(at(5, -51, 6)), state("minecraft:torch", &[]));
+        assert_eq!(game.players[0].inventory.slots[HOTBAR].count, 3);
+
+        // A click on a wall places the wall variant facing away from it, for each kind of torch.
+        game.players[0].inventory.selected = 1;
+        game.use_item_on(0, false, at(8, -51, 6), Face::West, [0.0, 0.5, 0.5], 2);
+        assert_eq!(
+            game.block_at(at(7, -51, 6)),
+            state("minecraft:soul_wall_torch", &[("facing", "west")])
+        );
+        game.players[0].inventory.selected = 2;
+        game.use_item_on(0, false, at(8, -51, 6), Face::South, [0.5, 0.5, 1.0], 3);
+        assert_eq!(
+            game.block_at(at(8, -51, 7)),
+            state("minecraft:copper_wall_torch", &[("facing", "south")])
+        );
+
+        // Removing the wall removes the torches attached to it, but not the one on the floor.
+        game.destroy_block(0, at(8, -51, 6));
+        assert_eq!(game.block_at(at(7, -51, 6)), air);
+        assert_eq!(game.block_at(at(8, -51, 7)), air);
+        assert_eq!(game.block_at(at(5, -51, 6)), state("minecraft:torch", &[]));
+    }
 }

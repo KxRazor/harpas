@@ -147,19 +147,24 @@ fn reacts_to_use(state: u32) -> bool {
 }
 
 /// The block an item places, when it is a block item whose placement is ported: the item and the block have the
-/// same name except for redstone dust, which places wire. Torches also need wall placement.
+/// same name except for redstone dust, which places wire.
 fn placed_block(stack: &ItemStack) -> Option<u32> {
     let name = stack.name()?;
     if name == "minecraft:redstone" {
         return block_states().default_state(WIRE);
     }
-    if matches!(
-        name,
-        "minecraft:torch" | "minecraft:soul_torch" | "minecraft:copper_torch"
-    ) {
-        return None;
-    }
     block_states().default_state(name)
+}
+
+/// The wall variant a torch item places against a side (`StandingAndWallBlockItem`).
+fn wall_torch(name: &str) -> Option<&'static str> {
+    match name {
+        TORCH => Some(WALL_TORCH),
+        "minecraft:torch" => Some("minecraft:wall_torch"),
+        "minecraft:soul_torch" => Some("minecraft:soul_wall_torch"),
+        "minecraft:copper_torch" => Some("minecraft:copper_wall_torch"),
+        _ => None,
+    }
 }
 
 /// Where and against what a block is placed (`BlockPlaceContext`).
@@ -559,7 +564,7 @@ impl Game {
     fn placement_state(&self, block: u32, context: &Context) -> Option<u32> {
         let states = block_states();
         let name = states.name(block)?;
-        if name == TORCH {
+        if let Some(wall_torch) = wall_torch(name) {
             return context
                 .support_directions()
                 .into_iter()
@@ -571,7 +576,7 @@ impl Game {
                     if support == Direction::Down {
                         Some(block)
                     } else {
-                        let wall = states.default_state(WALL_TORCH)?;
+                        let wall = states.default_state(wall_torch)?;
                         Some(with(wall, &[("facing", support.opposite().name())]))
                     }
                 });

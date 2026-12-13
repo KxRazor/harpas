@@ -1,0 +1,1 @@
+- Place torches, soul torches and copper torches on floors and walls, and verify their light across a restart against vanilla 26.1 (`harpas-engine`, `harpas-server`).

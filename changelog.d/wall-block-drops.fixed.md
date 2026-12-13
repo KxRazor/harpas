@@ -1,0 +1,1 @@
+- Wall torches, signs, banners, heads and coral fans drop their standing form when broken instead of nothing (`harpas-engine`).

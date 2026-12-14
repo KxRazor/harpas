@@ -9853,6 +9853,129 @@ mod tests {
     }
 
     #[test]
+    fn buckets_move_water_and_lava_sources() {
+        use crate::inventory::{HOTBAR, ItemStack};
+        use harpas_core::item::items;
+
+        let folder = Folder::new();
+        let chunk = ChunkPos { x: 0, z: 0 };
+        save(&folder, &[(chunk, DATA_VERSION)]);
+        let mut world = World::open(&folder.0, BIOMES).unwrap();
+        world.set_shape_updates(shape_updates());
+        let (sender, _received) = crate::player::output_channel();
+        let mut game = Game {
+            pending: Vec::new(),
+            players: Vec::new(),
+            online_players: Arc::default(),
+            world: Some(world),
+            viewers: Vec::new(),
+            stop: None,
+        };
+        game.join(
+            1,
+            Profile {
+                game_mode: GameMode::Survival,
+                ..profile()
+            },
+            (2, 2),
+            false,
+            sender,
+            None,
+        );
+        wait_until(|| {
+            game.players[0].awaiting_chunk_batch = false;
+            tick(&mut game, 1);
+            game.players[0].sent_chunks.contains(&chunk)
+        });
+        game.players[0].awaiting_teleport = None;
+        game.players[0].player.position = crate::player::Position {
+            x: 6.5,
+            y: -51.0,
+            z: 9.5,
+            on_ground: true,
+            ..Default::default()
+        };
+        let state = |name: &str, properties: &[(&str, &str)]| {
+            block_states()
+                .state(name, properties.iter().copied())
+                .unwrap()
+                .0
+        };
+        let at = |x, y, z| BlockPos { x, y, z };
+        let air = state("minecraft:air", &[]);
+        let stone = state("minecraft:stone", &[]);
+        let water = state("minecraft:water", &[("level", "0")]);
+        for x in 3..=10 {
+            for z in 8..=13 {
+                let world = game.world.as_mut().unwrap();
+                world.set_block_state(at(x, -52, z), stone);
+                for y in -51..=-47 {
+                    world.set_block_state(at(x, y, z), air);
+                }
+            }
+        }
+        let stack = |name: &str, count| ItemStack {
+            item: items().id(name).unwrap(),
+            count,
+            ..Default::default()
+        };
+        let held = |game: &Game, slot: usize| {
+            let stack = &game.players[0].inventory.slots[HOTBAR + slot];
+            (stack.name(), stack.count)
+        };
+        game.players[0].inventory.slots[HOTBAR] = stack("minecraft:water_bucket", 1);
+        game.players[0].inventory.slots[HOTBAR + 1] = stack("minecraft:bucket", 2);
+        game.players[0].inventory.slots[HOTBAR + 2] = stack("minecraft:lava_bucket", 1);
+
+        // Looking down and south, the water goes on the floor two blocks ahead; the bucket is left empty.
+        game.use_item(0, false, [0.0, 40.0], 1);
+        assert_eq!(game.block_at(at(6, -51, 11)), water);
+        assert_eq!(held(&game, 0), (Some("minecraft:bucket"), 1));
+
+        // An empty bucket looking at the same spot sees the source on the floor and takes it, filling a bucket
+        // of the stack into a free slot.
+        game.players[0].inventory.selected = 1;
+        game.use_item(0, false, [0.0, 40.0], 2);
+        assert_eq!(game.block_at(at(6, -51, 11)), air);
+        assert_eq!(held(&game, 1), (Some("minecraft:bucket"), 1));
+        assert_eq!(held(&game, 3), (Some("minecraft:water_bucket"), 1));
+
+        // Water looked at through a slab goes into it.
+        let slab = state(
+            "minecraft:oak_slab",
+            &[("type", "bottom"), ("waterlogged", "false")],
+        );
+        game.world
+            .as_mut()
+            .unwrap()
+            .set_block_state(at(6, -51, 11), slab);
+        game.players[0].inventory.selected = 3;
+        game.use_item(0, false, [0.0, 40.0], 3);
+        assert_eq!(
+            game.block_at(at(6, -51, 11)),
+            state(
+                "minecraft:oak_slab",
+                &[("type", "bottom"), ("waterlogged", "true")]
+            )
+        );
+        game.players[0].inventory.selected = 1;
+        game.use_item(0, false, [0.0, 40.0], 4);
+        assert_eq!(game.block_at(at(6, -51, 11)), slab);
+        assert_eq!(held(&game, 1), (Some("minecraft:water_bucket"), 1));
+
+        // Lava goes before the slab's side; nothing happens looking at the sky.
+        game.players[0].inventory.selected = 2;
+        game.use_item(0, false, [0.0, -90.0], 5);
+        assert_eq!(held(&game, 2), (Some("minecraft:lava_bucket"), 1));
+        game.use_item(0, false, [0.0, 40.0], 6);
+        assert_eq!(
+            game.block_at(at(6, -51, 10)),
+            state("minecraft:lava", &[("level", "0")])
+        );
+        assert_eq!(held(&game, 2), (Some("minecraft:bucket"), 1));
+    }
+
+    #[test]
     fn a_player_tracks_vanillas_rounded_view_with_its_outer_ring() {
         let center = ChunkPos { x: 5, z: -3 };
         // 7×7 at distance 2, 9×9 at 3; at 4, 11×11 without the four corners (`ChunkTrackingView.isWithinDistance`).

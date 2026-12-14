@@ -438,13 +438,27 @@ impl Game {
         }
     }
 
-    pub(crate) fn use_item(&mut self, index: usize, off_hand: bool, sequence: i32) {
+    pub(crate) fn use_item(
+        &mut self,
+        index: usize,
+        off_hand: bool,
+        [yaw, pitch]: [f32; 2],
+        sequence: i32,
+    ) {
         let player = &mut self.players[index];
-        if !player.acknowledge_block_changes(sequence)
-            || player.awaiting_teleport.is_some()
-            || !player.uses_food()
-            || player.item_use.is_some()
+        if !player.acknowledge_block_changes(sequence) || player.awaiting_teleport.is_some() {
+            return;
+        }
+        // `handleUseItem` turns the player to where the client used the item.
+        player.player.position.yaw = wrap_degrees_f32(yaw);
+        player.player.position.pitch = wrap_degrees_f32(pitch);
+        if player.player.profile.game_mode == GameMode::Spectator
+            || self.use_bucket(index, off_hand)
         {
+            return;
+        }
+        let player = &mut self.players[index];
+        if !player.uses_food() || player.item_use.is_some() {
             return;
         }
         let slot = player.inventory.hand_slot(off_hand);

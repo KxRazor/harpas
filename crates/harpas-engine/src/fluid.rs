@@ -183,6 +183,11 @@ impl FluidState {
         }
     }
 
+    /// The source of a fluid type's family (`FlowingFluid.getSource`).
+    pub(crate) fn source_of(kind: FluidType) -> Self {
+        Self::source(kind.family())
+    }
+
     pub(crate) fn kind(self) -> Option<FluidType> {
         self.kind
     }
@@ -196,7 +201,7 @@ impl FluidState {
         self.kind.is_none()
     }
 
-    fn is_source(self) -> bool {
+    pub(crate) fn is_source(self) -> bool {
         matches!(self.kind, Some(FluidType::Water | FluidType::Lava))
     }
 
@@ -204,7 +209,7 @@ impl FluidState {
         self.kind.map(FluidType::family)
     }
 
-    fn is_water(self) -> bool {
+    pub(crate) fn is_water(self) -> bool {
         self.family() == Some(Family::Water)
     }
 

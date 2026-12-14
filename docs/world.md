@@ -86,8 +86,9 @@ the engine: it takes and gives NBT, so the engine, its worker threads and the pa
 
 ### Loading
 
-The server requests existing overworld chunks within each player's effective view distance, prioritizing nearby
-chunks and sharing reads between viewers. Workers read only the requested region entries and decode the chunks;
+The server requests existing overworld chunks that each player tracks: those within its effective view distance
+of the 5×5 chunks around it, which includes the ring adjacent to the view's border as vanilla's `ChunkTrackingView`
+does, prioritizing nearby chunks and sharing reads between viewers. Workers read only the requested region entries and decode the chunks;
 the logic thread receives results in its dimension phase. Connections send bounded batches off the logic thread,
 sharing encoded and compressed Java columns through the server's [encoding cache](engine-core.md#6-chunks).
 A missing chunk is represented by the temporary void until generation exists; read errors

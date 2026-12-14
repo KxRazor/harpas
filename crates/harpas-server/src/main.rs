@@ -1601,7 +1601,7 @@ mod tests {
         let states = block_states();
         let stone = states.default_state("minecraft:stone").unwrap();
         let diamond = states.default_state("minecraft:diamond_block").unwrap();
-        for (x, state) in [(0, stone), (-3, diamond)] {
+        for (x, state) in [(0, stone), (-4, diamond)] {
             let mut rest = Compound::new();
             rest.insert("DataVersion", DATA_VERSION);
             rest.insert("xPos", x);
@@ -1650,7 +1650,8 @@ mod tests {
                 origin = Some(chunk);
             }
         }
-        while received.len() < 25 {
+        // A view distance of 2 tracks 7×7 chunks.
+        while received.len() < 49 {
             if let play::clientbound::Packet::ChunkDataAndUpdateLight(chunk) = client.next_play() {
                 assert!(received.insert((chunk.x, chunk.z)), "chunk was sent twice");
                 if (chunk.x, chunk.z) == (0, 0) {
@@ -1687,12 +1688,12 @@ mod tests {
                     center = true
                 }
                 play::clientbound::Packet::UnloadChunk(packet)
-                    if (packet.x, packet.z) == (2, 0) =>
+                    if (packet.x, packet.z) == (3, 0) =>
                 {
                     unloaded = true
                 }
                 play::clientbound::Packet::ChunkDataAndUpdateLight(packet)
-                    if (packet.x, packet.z) == (-3, 0) =>
+                    if (packet.x, packet.z) == (-4, 0) =>
                 {
                     entering = Some(packet)
                 }

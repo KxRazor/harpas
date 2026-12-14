@@ -57,6 +57,10 @@ See the [engine design](engine-core.md) for the order of changes within a tick.
 - [x] Light chunks again on the workers when a block changes its light within 15 blocks of them, write the new
       light into their sections, save it, and send it to the players at whose view's edge each chunk is. A
       chunk saved before it is lit again is saved without `isLightOn`, so that vanilla lights it.
+- [x] Players track the chunks within their view distance of the 5×5 chunks around them, including the ring
+      adjacent to the view's border (`ChunkTrackingView`): 7×7 chunks at a view distance of 2. The chunks two
+      Java players hold, and the light sent to the one at whose view edge a torch is lit, are compared with
+      vanilla (`shelter_parity`).
 - [x] Torches, soul torches and copper torches place on floors and walls from a Java client, break with
       their support and drop like their standing form, as wall signs, banners, heads and coral fans also do.
       The block light they leave in the saved chunks and send to a rejoining player after a restart is

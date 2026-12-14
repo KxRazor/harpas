@@ -13,6 +13,16 @@ use std::error::Error;
 use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+/// Whether a player in chunk `center` with view distance `distance` tracks `chunk`: within the view distance of the
+/// five chunks around the center, measured from their nearest edge, so that the ring adjacent to the view's border
+/// is included (`ChunkTrackingView.isWithinDistance` with `includeOuterChunksAdjacentToViewBorder`). A distance of 2
+/// tracks 7×7 chunks; larger distances round off the corners.
+pub fn tracks_chunk(center: (i32, i32), distance: i32, chunk: (i32, i32)) -> bool {
+    let beyond = |a: i32, b: i32| (i64::from(a) - i64::from(b)).abs().saturating_sub(2).max(0);
+    let (x, z) = (beyond(chunk.0, center.0), beyond(chunk.1, center.1));
+    x * x + z * z < i64::from(distance).pow(2)
+}
+
 /// How a kind of container stores its values: vanilla's `PalettedContainer.Strategy`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Strategy {

@@ -609,11 +609,11 @@ impl TickWork for Game {
             moved = true;
             player.view.key = key;
             player.view.chunks =
-                key.map_or_else(Vec::new, |(center, distance)| center.view(distance));
+                key.map_or_else(Vec::new, |(center, distance)| center.tracked_view(distance));
             if let Some((center, distance)) = key {
                 player
                     .sent_chunks
-                    .retain(|pos| pos.within(center, distance));
+                    .retain(|pos| pos.tracked_from(center, distance));
             }
         }
         let viewers: Vec<_> = self.players.iter().map(|p| p.player.entity_id).collect();
@@ -626,7 +626,20 @@ impl TickWork for Game {
                 .players
                 .iter()
                 .map(|p| match p.view.key {
-                    Some((center, distance)) if border > 0 => center.view(distance + border),
+                    Some((center, _)) if border > 0 => {
+                        let mut chunks: Vec<_> = p
+                            .view
+                            .chunks
+                            .iter()
+                            .flat_map(|chunk| chunk.view(1))
+                            .collect::<HashSet<_>>()
+                            .into_iter()
+                            .collect();
+                        chunks.sort_by_key(|&chunk| {
+                            (center.distance_squared(chunk), chunk.x, chunk.z)
+                        });
+                        chunks
+                    }
                     _ => p.view.chunks.clone(),
                 })
                 .collect();
@@ -912,9 +925,9 @@ impl TickWork for Game {
                                 if state.accepts(movement, self.world.as_ref()) {
                                     let after = state.player.position;
                                     let center = world::ChunkPos::at(after.x, after.z);
-                                    state
-                                        .sent_chunks
-                                        .retain(|pos| pos.within(center, state.view_distance));
+                                    state.sent_chunks.retain(|pos| {
+                                        pos.tracked_from(center, state.view_distance)
+                                    });
                                     self.sprint_exhaustion(index, before, after);
                                     self.check_fall(index, before, after);
                                     moved.insert(entity_id);
@@ -1096,7 +1109,9 @@ impl TickWork for Game {
                                     state.player.position.x,
                                     state.player.position.z,
                                 );
-                                state.sent_chunks.retain(|pos| pos.within(center, distance));
+                                state
+                                    .sent_chunks
+                                    .retain(|pos| pos.tracked_from(center, distance));
                                 state.send(player::Output::ViewDistance(distance));
                             }
                             player::Input::ChunkBatchReceived(rate) => {
@@ -2711,21 +2726,21 @@ mod tests {
         tick(&mut game, 1);
         let center = world::ChunkPos { x: 0, z: 0 };
         game.players[0].view_distance = 2;
-        game.players[0].sent_chunks = center.view(2).into_iter().collect();
+        game.players[0].sent_chunks = center.tracked_view(2).into_iter().collect();
         input(&mut game, 1, Input::ConfirmTeleport(1));
         input(&mut game, 1, movement(-0.5, 0.0));
         input(&mut game, 1, movement(0.5, 0.0));
         tick(&mut game, 2);
-        assert_eq!(game.players[0].sent_chunks.len(), 20);
-        assert!(game.players[0].sent_chunks.iter().all(|pos| pos.x != 2));
+        assert_eq!(game.players[0].sent_chunks.len(), 42);
+        assert!(game.players[0].sent_chunks.iter().all(|pos| pos.x != 3));
 
         game.players[0].view_distance = 3;
-        game.players[0].sent_chunks = center.view(3).into_iter().collect();
+        game.players[0].sent_chunks = center.tracked_view(3).into_iter().collect();
         input(&mut game, 1, Input::ViewDistance(2));
         input(&mut game, 1, Input::ViewDistance(3));
         tick(&mut game, 3);
         assert_eq!(game.players[0].view_distance, 3);
-        assert_eq!(game.players[0].sent_chunks.len(), 25);
+        assert_eq!(game.players[0].sent_chunks.len(), 49);
     }
 
     #[test]

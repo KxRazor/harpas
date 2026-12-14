@@ -34,6 +34,10 @@ remaining cases here. Add evidence to the relevant section as support grows.
 - [x] Placing blocks from the Creative inventory and the hotbar (`BlockItem.place`), for blocks without
       properties, pillars, slabs, stairs, blocks that face the player and connecting blocks.
 - [ ] The placements of the other blocks, and clicks on blocks that react to being used.
+- [x] Water and lava buckets take the source a player looks at, also from waterlogged blocks and bubble
+      columns, and empty beside the block looked at or into a waterloggable block (`BucketItem.use`). The
+      water two Java players see flow and drain, the lava left to settle, its light and the buckets are
+      compared with vanilla before and after a restart (`shelter_parity`).
 - [x] Scheduled ticks in vanilla's order (`LevelTicks`), saved with their chunks, and the fluid ticks of
       water and lava flowing, falling into holes and hardening into obsidian, cobblestone, stone and basalt.
 - [x] Redstone lamp ticks run before fluid ticks and keep their remaining delay across a chunk reload.

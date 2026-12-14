@@ -297,6 +297,8 @@ pub enum Input {
     UseItem {
         /// Whether the item is in the off hand.
         off_hand: bool,
+        /// The player's yaw and pitch as the client used the item.
+        rotation: [f32; 2],
         /// The client's sequence number for its prediction.
         sequence: i32,
     },

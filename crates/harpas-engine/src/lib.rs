@@ -4,6 +4,7 @@
 
 pub mod block;
 mod block_menu;
+mod bucket;
 mod chest;
 mod container_storage;
 pub mod entity;
@@ -1018,9 +1019,13 @@ impl TickWork for Game {
                             }
                             continue;
                         }
-                        player::Input::UseItem { off_hand, sequence } => {
+                        player::Input::UseItem {
+                            off_hand,
+                            rotation,
+                            sequence,
+                        } => {
                             if let Some(index) = self.active(entity_id) {
-                                self.use_item(index, off_hand, sequence);
+                                self.use_item(index, off_hand, rotation, sequence);
                             }
                             continue;
                         }
@@ -2132,6 +2137,7 @@ mod tests {
             2,
             Input::UseItem {
                 off_hand: false,
+                rotation: [0.0, 0.0],
                 sequence: 1,
             },
         );
@@ -2207,6 +2213,7 @@ mod tests {
             1,
             Input::UseItem {
                 off_hand: false,
+                rotation: [0.0, 0.0],
                 sequence: 1,
             },
         );
@@ -2220,6 +2227,7 @@ mod tests {
             1,
             Input::UseItem {
                 off_hand: false,
+                rotation: [0.0, 0.0],
                 sequence: 2,
             },
         );
@@ -2239,6 +2247,7 @@ mod tests {
             1,
             Input::UseItem {
                 off_hand: false,
+                rotation: [0.0, 0.0],
                 sequence: 3,
             },
         );
@@ -2311,19 +2320,19 @@ mod tests {
             ..ItemStack::empty()
         };
         let rules = survival::SurvivalRules::default();
-        game.use_item(0, false, 1);
+        game.use_item(0, false, [0.0, 0.0], 1);
         game.tick_survival(rules);
         game.stop_using_item(0);
         assert_eq!(game.players[0].inventory.slots[HOTBAR].count, 2);
         assert!(game.players[0].effects[Hunger as usize].is_none());
-        game.use_item(0, false, 2);
+        game.use_item(0, false, [0.0, 0.0], 2);
         for _ in 0..2 {
             game.tick_survival(rules);
         }
         assert_eq!(game.players[0].inventory.slots[HOTBAR].count, 1);
         assert_eq!(game.players[0].vitals.saturation, 0.8);
         assert!(game.players[0].effects[Hunger as usize].is_some());
-        game.use_item(0, false, 3);
+        game.use_item(0, false, [0.0, 0.0], 3);
         game.tick_survival(rules);
         assert_eq!(game.players[0].vitals.saturation, 0.0);
         for _ in 0..2 {
@@ -2471,14 +2480,14 @@ mod tests {
         player.vitals.saturation = 18.0;
         player.inventory.slots[OFF_HAND] = stack.clone();
 
-        game.use_item(0, true, 1);
+        game.use_item(0, true, [0.0, 0.0], 1);
         game.players[0].inventory.slots[OFF_HAND] = ItemStack::empty();
         let rules = survival::SurvivalRules::default();
         game.tick_survival(rules);
         assert!(game.players[0].item_use.is_none());
 
         game.players[0].inventory.slots[OFF_HAND] = stack;
-        game.use_item(0, true, 2);
+        game.use_item(0, true, [0.0, 0.0], 2);
         for _ in 0..15 {
             game.tick_survival(rules);
         }
@@ -2536,14 +2545,14 @@ mod tests {
         player.inventory.slots[OFF_HAND] = stew.clone();
 
         let rules = survival::SurvivalRules::default();
-        game.use_item(0, true, 1);
+        game.use_item(0, true, [0.0, 0.0], 1);
         game.tick_survival(rules);
         assert_eq!(game.players[0].inventory.slots[OFF_HAND].count, 1);
         assert_eq!(game.players[0].inventory.slots[HOTBAR], bowl);
 
         game.players[0].inventory.slots[9..OFF_HAND].fill(stack("minecraft:stone", 64));
         game.players[0].inventory.slots[OFF_HAND] = stew;
-        game.use_item(0, true, 2);
+        game.use_item(0, true, [0.0, 0.0], 2);
         game.tick_survival(rules);
         assert_eq!(game.players[0].inventory.slots[OFF_HAND].count, 1);
         let entities = &game.world.as_ref().unwrap().entities;

@@ -195,6 +195,7 @@ pub(crate) fn receive(
                 Packet::CloseContainer(p) => Input::CloseContainer(p.container_id),
                 Packet::UseItem(p) => Input::UseItem {
                     off_hand: p.hand == play::Hand::OffHand,
+                    rotation: [p.rotation.x, p.rotation.y],
                     sequence: p.sequence,
                 },
                 Packet::UseItemOn(p) => Input::UseItemOn {

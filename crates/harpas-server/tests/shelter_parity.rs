@@ -1,5 +1,5 @@
 //! Compare two Java Survival players building, using and removing a shared shelter on both servers, and lighting
-//! it with torches across a restart.
+//! it with torches and moving water and lava with buckets across a restart.
 
 #[allow(dead_code)]
 mod gameplay;
@@ -247,6 +247,19 @@ impl Builder {
                 inside_block: false,
                 world_border_hit: false,
                 sequence,
+            },
+        );
+    }
+
+    /// Uses the held item looking at `yaw` and `pitch`, as a client sends it after a click that hit no block.
+    fn use_item(&mut self, yaw: f32, pitch: f32) {
+        let sequence = self.next_sequence();
+        play_packet(
+            &mut self.client,
+            play::serverbound::UseItem {
+                hand: play::Hand::MainHand,
+                sequence,
+                rotation: play::Vec2f { x: yaw, y: pitch },
             },
         );
     }
@@ -1293,6 +1306,119 @@ fn run_torch_scenario(port: u16, label: &str) {
     b.sync();
 }
 
+/// From the lane north of the base, BuilderA looks 22° down to the south, at the floor four blocks ahead.
+const POUR: [f32; 2] = [0.0, 22.0];
+
+/// Where the buckets pour, and the block light of the burning lava around it when the servers stop: 15 in the
+/// lava, less one a block outside the three-block diamond it flows into.
+const LAVA_LIGHT: [(BlockPos, u8); 5] = [
+    (BlockPos { x: 6, y: -60, z: 6 }, 15),
+    (
+        BlockPos {
+            x: 6,
+            y: -60,
+            z: 10,
+        },
+        14,
+    ),
+    (
+        BlockPos {
+            x: 10,
+            y: -60,
+            z: 6,
+        },
+        14,
+    ),
+    (BlockPos { x: 6, y: -59, z: 9 }, 14),
+    (BlockPos { x: 2, y: -60, z: 2 }, 10),
+];
+
+/// The settled lava: the source, then two levels lower each block, for three blocks along each axis.
+fn final_lava() -> Vec<(BlockPos, u32)> {
+    let lava = |level: i32| block_state("minecraft:lava", &[("level", &level.to_string())]);
+    let mut blocks = vec![(LAVA_LIGHT[0].0, lava(0))];
+    for distance in 1..=3 {
+        for (dx, dz) in [(0, 1), (0, -1), (1, 0), (-1, 0)] {
+            let pos = BlockPos {
+                x: 6 + dx * distance,
+                y: -60,
+                z: 6 + dz * distance,
+            };
+            blocks.push((pos, lava(2 * distance)));
+        }
+    }
+    blocks
+}
+
+fn run_bucket_scenario(port: u16, label: &str) {
+    let mut a = Builder::join(port, label, BUILDER_A, HOME_A);
+    let mut b = Builder::join(port, label, BUILDER_B, HOME_B);
+    let at = |x, y, z| BlockPos { x, y, z };
+    let air = block_state("minecraft:air", &[]);
+    let water = |level: i32| block_state("minecraft:water", &[("level", &level.to_string())]);
+    a.walk_to(TORCH_A);
+    b.walk_to(WATCHER_B);
+    a.expect_chunks((0, 0), 3, |_, _| true);
+    b.expect_chunks((3, 0), 3, |_, _| true);
+
+    // BuilderA pours water on the floor: it flows seven blocks out, one level lower each block, and both players
+    // see it.
+    a.select(0); // water_bucket
+    a.use_item(POUR[0], POUR[1]);
+    expect_both(
+        &mut a,
+        &mut b,
+        "pour water",
+        &[
+            (at(6, -60, 6), water(0)),
+            (at(6, -60, 7), water(1)),
+            (at(9, -60, 6), water(3)),
+            (at(6, -60, 13), water(7)),
+            (at(13, -60, 6), water(7)),
+        ],
+    );
+    a.expect_counts(
+        "empty water bucket",
+        &[("minecraft:bucket", 1), ("minecraft:water_bucket", 0)],
+    );
+
+    // An empty bucket sees the source past the flowing water and takes it back; the rest drains away.
+    a.use_item(POUR[0], POUR[1]);
+    expect_both(
+        &mut a,
+        &mut b,
+        "take water back",
+        &[
+            (at(6, -60, 6), air),
+            (at(6, -60, 7), air),
+            (at(9, -60, 6), air),
+            (at(6, -60, 13), air),
+            (at(13, -60, 6), air),
+            (at(9, -60, 10), air),
+            (at(3, -60, 10), air),
+            (at(9, -60, 2), air),
+            (at(3, -60, 2), air),
+        ],
+    );
+    a.expect_counts(
+        "fill water bucket",
+        &[("minecraft:bucket", 0), ("minecraft:water_bucket", 1)],
+    );
+
+    // BuilderA pours lava in the same place: it flows three blocks out and lights the base.
+    a.select(2); // lava_bucket
+    a.use_item(POUR[0], POUR[1]);
+    expect_both(&mut a, &mut b, "pour lava", &final_lava());
+    a.expect_counts(
+        "empty lava bucket",
+        &[("minecraft:bucket", 1), ("minecraft:lava_bucket", 0)],
+    );
+    b.expect_light("lava", &LAVA_LIGHT);
+
+    a.sync();
+    b.sync();
+}
+
 /// Each position's block light as saved.
 fn saved_light(server: &Path, positions: &[BlockPos]) -> Vec<u8> {
     let region = dimension_dir(&server.join("world"), "minecraft:overworld").join("region");
@@ -1526,4 +1652,89 @@ fn torch_light_matches_vanilla_across_a_restart() {
     });
     stop(&mut reference);
     stop(&mut server);
+}
+
+#[test]
+#[ignore = "needs Mojang's server: docs/parity.md#locally"]
+fn bucket_fluids_match_vanilla_across_a_restart() {
+    let Reference { jar, eula } = Reference::required();
+    let folder = Folder::new("bucket-fluids");
+    let vanilla = folder.0.join("vanilla");
+    let harpas = folder.0.join("harpas");
+    let [port, other] = flat_survival_servers(&vanilla, &harpas, &eula, "normal");
+    let mut reference = start_flat_vanilla(&jar, &vanilla, false);
+    writeln!(
+        reference.child.stdin.as_mut().unwrap(),
+        "forceload add 0 0\n\
+         setworldspawn 6 -60 8\n\
+         fill 2 -61 2 10 -61 10 stone\n\
+         save-all flush"
+    )
+    .unwrap();
+    reference.wait_for("Saved the game");
+    for dir in [&vanilla, &harpas] {
+        write_survival_inventory(
+            dir,
+            BUILDER_A,
+            &[
+                (0, "minecraft:water_bucket", 1),
+                (2, "minecraft:lava_bucket", 1),
+            ],
+        );
+        write_survival_inventory(dir, BUILDER_B, &[]);
+    }
+    let mut server = start_flat_harpas(&jar, &vanilla, &harpas);
+    thread::scope(|scope| {
+        let v = scope.spawn(|| run_bucket_scenario(port, "vanilla"));
+        let h = scope.spawn(|| run_bucket_scenario(other, "harpas"));
+        v.join().unwrap();
+        h.join().unwrap();
+    });
+    stop(&mut reference);
+    stop(&mut server);
+
+    // The area is unloaded with the servers: the lava, its light and the buckets are saved alike.
+    let lava: Vec<_> = final_lava().into_iter().map(|(pos, _)| pos).collect();
+    assert_eq!(saved_blocks(&harpas, &lava), saved_blocks(&vanilla, &lava));
+    let lit = LAVA_LIGHT.map(|(pos, _)| pos);
+    assert_eq!(
+        saved_light(&vanilla, &lit),
+        LAVA_LIGHT.map(|(_, level)| level)
+    );
+    assert_eq!(
+        saved_light(&harpas, &lit),
+        LAVA_LIGHT.map(|(_, level)| level)
+    );
+    assert_eq!(
+        saved_inventory(&harpas, BUILDER_A),
+        saved_inventory(&vanilla, BUILDER_A)
+    );
+
+    // Loaded again, the settled lava stays put and is sent to a rejoining player with its light.
+    let mut reference = Server::start(
+        OsStr::new("java"),
+        &[
+            OsStr::new("-Xmx1G"),
+            OsStr::new("-jar"),
+            jar.as_os_str(),
+            OsStr::new("nogui"),
+        ],
+        &vanilla,
+    );
+    reference.wait_for("Done (");
+    let mut server = Server::start(OsStr::new(env!("CARGO_BIN_EXE_harpas")), &[], &harpas);
+    server.wait_for("Done (");
+    thread::scope(|scope| {
+        for (port, label) in [(port, "vanilla-rejoin"), (other, "harpas-rejoin")] {
+            scope.spawn(move || {
+                // BuilderA stays in the lane, clear of the lava.
+                let mut a = Builder::join(port, label, BUILDER_A, TORCH_A);
+                a.expect_light("rejoin", &LAVA_LIGHT);
+                a.sync();
+            });
+        }
+    });
+    stop(&mut reference);
+    stop(&mut server);
+    assert_eq!(saved_blocks(&harpas, &lava), saved_blocks(&vanilla, &lava));
 }

@@ -72,7 +72,31 @@ impl ChunkPos {
             && (self.z - center.z).abs() <= i32::from(distance)
     }
 
-    /// Nearest chunks first, in the square currently used by Java's view updates.
+    /// Whether a player at `center` with this view distance tracks the chunk ([`harpas_core::chunk::tracks_chunk`]).
+    pub(crate) fn tracked_from(self, center: Self, distance: u8) -> bool {
+        harpas_core::chunk::tracks_chunk(
+            (center.x, center.z),
+            i32::from(distance),
+            (self.x, self.z),
+        )
+    }
+
+    /// The chunks a player at this chunk tracks, nearest first as `PlayerChunkSender` sends them.
+    pub(crate) fn tracked_view(self, distance: u8) -> Vec<Self> {
+        let mut chunks: Vec<_> = self
+            .view(distance + 1)
+            .into_iter()
+            .filter(|chunk| chunk.tracked_from(self, distance))
+            .collect();
+        chunks.sort_by_key(|chunk| self.distance_squared(*chunk));
+        chunks
+    }
+
+    pub(crate) fn distance_squared(self, other: Self) -> i32 {
+        (self.x - other.x).pow(2) + (self.z - other.z).pow(2)
+    }
+
+    /// Nearest chunks first, in a square.
     pub(crate) fn view(self, distance: u8) -> Vec<Self> {
         let distance = i32::from(distance);
         let mut chunks = Vec::with_capacity(((distance * 2 + 1).pow(2)) as usize);
@@ -2646,8 +2670,8 @@ mod tests {
         assert_eq!(game.players[0].view_distance, 2);
         assert_eq!(game.players[0].max_view_distance, 3);
         let world = game.world.as_ref().unwrap();
-        assert_eq!(world.chunks.len(), 25);
-        assert!(world.chunk(ChunkPos { x: 3, z: 0 }).is_none());
+        assert_eq!(world.chunks.len(), 49);
+        assert!(world.chunk(ChunkPos { x: 4, z: 0 }).is_none());
     }
 
     #[test]
@@ -2704,21 +2728,22 @@ mod tests {
         move_to(&mut game, 3.5);
         assert_eq!(game.players[0].view.key, Some((origin, 2)));
         assert_eq!(game.players[0].view.chunks.as_ptr(), view);
-        assert_eq!(game.world.as_ref().unwrap().chunks.len(), 25);
+        // A view distance of 2 tracks the 7×7 chunks around the player (`ChunkTrackingView`).
+        assert_eq!(game.world.as_ref().unwrap().chunks.len(), 49);
 
         move_to(&mut game, -0.5);
         let west = ChunkPos { x: -1, z: 0 };
         assert_eq!(game.players[0].view.key, Some((west, 2)));
-        assert_eq!(game.players[0].view.chunks, west.view(2));
+        assert_eq!(game.players[0].view.chunks, west.tracked_view(2));
         let world = game.world.as_ref().unwrap();
-        assert_eq!(world.chunks.len(), 25);
-        assert!(world.chunk(ChunkPos { x: -3, z: 0 }).is_some());
-        assert!(world.chunk(ChunkPos { x: 2, z: 0 }).is_none());
+        assert_eq!(world.chunks.len(), 49);
+        assert!(world.chunk(ChunkPos { x: -4, z: 0 }).is_some());
+        assert!(world.chunk(ChunkPos { x: 3, z: 0 }).is_none());
         assert!(
             game.players[0]
                 .sent_chunks
                 .iter()
-                .all(|pos| pos.within(west, 2))
+                .all(|pos| pos.tracked_from(west, 2))
         );
     }
 
@@ -3758,13 +3783,13 @@ mod tests {
                 if let Output::ChunkBatch(batch) = output {
                     assert!(batch.len() <= crate::CHUNKS_PER_BATCH);
                     for chunk in batch {
-                        assert!(chunk.position.within(origin, 2));
+                        assert!(chunk.position.tracked_from(origin, 2));
                         assert!(seen.insert(chunk.position), "a chunk was sent twice");
                         found_origin |= chunk.position == origin && chunk.chunk.is_some();
                     }
                 }
             }
-            seen.len() == 25
+            seen.len() == 49
         });
         assert!(found_origin);
     }
@@ -3877,7 +3902,7 @@ mod tests {
                     }
                 }
             }
-            initial.len() == 49
+            initial.len() == 81
         });
         game.pending.push(Event::Input {
             entity_id: 1,
@@ -3889,7 +3914,7 @@ mod tests {
         });
         tick(&mut game, 3);
         tick(&mut game, 4);
-        assert_eq!(game.players[0].sent_chunks.len(), 25);
+        assert_eq!(game.players[0].sent_chunks.len(), 49);
         assert!(
             received
                 .try_iter()
@@ -3911,13 +3936,13 @@ mod tests {
                 if let Output::ChunkBatch(batch) = output {
                     for chunk in batch {
                         let pos = chunk.position;
-                        assert!(!pos.within(ChunkPos { x: 0, z: 0 }, 2));
-                        assert!(pos.within(ChunkPos { x: 0, z: 0 }, 3));
+                        assert!(!pos.tracked_from(ChunkPos { x: 0, z: 0 }, 2));
+                        assert!(pos.tracked_from(ChunkPos { x: 0, z: 0 }, 3));
                         assert!(resent.insert(pos));
                     }
                 }
             }
-            resent.len() == 24
+            resent.len() == 32
         });
     }
 
@@ -9825,5 +9850,22 @@ mod tests {
         assert_eq!(game.block_at(at(7, -51, 6)), air);
         assert_eq!(game.block_at(at(8, -51, 7)), air);
         assert_eq!(game.block_at(at(5, -51, 6)), state("minecraft:torch", &[]));
+    }
+
+    #[test]
+    fn a_player_tracks_vanillas_rounded_view_with_its_outer_ring() {
+        let center = ChunkPos { x: 5, z: -3 };
+        // 7×7 at distance 2, 9×9 at 3; at 4, 11×11 without the four corners (`ChunkTrackingView.isWithinDistance`).
+        assert_eq!(center.tracked_view(2).len(), 49);
+        assert_eq!(center.tracked_view(3).len(), 81);
+        let four = center.tracked_view(4);
+        assert_eq!(four.len(), 117);
+        assert!(!four.contains(&ChunkPos { x: 10, z: 2 }));
+        assert!(four.contains(&ChunkPos { x: 10, z: 1 }));
+        assert_eq!(four[0], center);
+        assert!(
+            four.windows(2)
+                .all(|pair| center.distance_squared(pair[0]) <= center.distance_squared(pair[1]))
+        );
     }
 }

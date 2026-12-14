@@ -616,9 +616,13 @@ impl Connection {
         self.center_chunk = center;
         self.view_distance = distance;
         self.send_chunk_center();
-        for chunk_x in old_x - old_distance..=old_x + old_distance {
-            for chunk_z in old_z - old_distance..=old_z + old_distance {
-                if (chunk_x - center.0).abs() > distance || (chunk_z - center.1).abs() > distance {
+        let tracks =
+            |center, distance, chunk| harpas_core::chunk::tracks_chunk(center, distance, chunk);
+        // The tracked view reaches one chunk past the view distance.
+        for chunk_x in old_x - old_distance - 1..=old_x + old_distance + 1 {
+            for chunk_z in old_z - old_distance - 1..=old_z + old_distance + 1 {
+                let chunk = (chunk_x, chunk_z);
+                if tracks((old_x, old_z), old_distance, chunk) && !tracks(center, distance, chunk) {
                     self.send_play(
                         play::clientbound::UnloadChunk {
                             x: chunk_x,
@@ -633,11 +637,11 @@ impl Connection {
             return;
         }
         let mut added = Vec::new();
-        for chunk_x in center.0 - distance..=center.0 + distance {
-            for chunk_z in center.1 - distance..=center.1 + distance {
-                if (chunk_x - old_x).abs() > old_distance || (chunk_z - old_z).abs() > old_distance
-                {
-                    added.push((chunk_x, chunk_z));
+        for chunk_x in center.0 - distance - 1..=center.0 + distance + 1 {
+            for chunk_z in center.1 - distance - 1..=center.1 + distance + 1 {
+                let chunk = (chunk_x, chunk_z);
+                if tracks(center, distance, chunk) && !tracks((old_x, old_z), old_distance, chunk) {
+                    added.push(chunk);
                 }
             }
         }
@@ -1261,10 +1265,12 @@ impl Connection {
         }
         self.send_play(play::clientbound::ChunkBatchStart.into());
         let mut count = 0;
-        for chunk_x in center.0 - view_distance..=center.0 + view_distance {
-            for chunk_z in center.1 - view_distance..=center.1 + view_distance {
-                self.send_play(void_world::empty_chunk(chunk_x, chunk_z, biome).into());
-                count += 1;
+        for chunk_x in center.0 - view_distance - 1..=center.0 + view_distance + 1 {
+            for chunk_z in center.1 - view_distance - 1..=center.1 + view_distance + 1 {
+                if harpas_core::chunk::tracks_chunk(center, view_distance, (chunk_x, chunk_z)) {
+                    self.send_play(void_world::empty_chunk(chunk_x, chunk_z, biome).into());
+                    count += 1;
+                }
             }
         }
         self.send_play(play::clientbound::ChunkBatchFinished { batch_size: count }.into());

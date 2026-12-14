@@ -1,0 +1,1 @@
+- Players track the chunks vanilla does for their view distance, including the ring adjacent to the view's border, so a view distance of 2 holds 7×7 chunks instead of 5×5 and light updates reach the same players (`harpas-core`, `harpas-engine`, `harpas-java`).

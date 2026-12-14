@@ -809,6 +809,7 @@ dependencies = [
  "cfb8",
  "flate2",
  "getrandom 0.4.3",
+ "harpas-core",
  "harpas-protocol-java",
  "md-5",
  "rsa",

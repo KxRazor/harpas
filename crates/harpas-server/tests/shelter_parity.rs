@@ -5,7 +5,7 @@
 mod gameplay;
 mod reference;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 use std::io::Write as _;
 use std::path::Path;
@@ -69,6 +69,8 @@ struct Builder {
     sequence: i32,
     /// The block light of each section the client was sent, by chunk and section index from one below the world.
     light: HashMap<(i32, i32, i32), Vec<u8>>,
+    /// The chunks the client holds.
+    chunks: HashSet<(i32, i32)>,
 }
 
 impl Builder {
@@ -81,6 +83,7 @@ impl Builder {
             slots: Vec::new(),
             sequence: 0,
             light: HashMap::new(),
+            chunks: HashSet::new(),
         };
         let mut positioned = false;
         let mut chunk_zero = false;
@@ -390,6 +393,12 @@ impl Builder {
                     self.slots[slot] = update.item.clone();
                 }
             }
+            Packet::ChunkDataAndUpdateLight(chunk) => {
+                self.chunks.insert((chunk.x, chunk.z));
+            }
+            Packet::UnloadChunk(chunk) => {
+                self.chunks.remove(&(chunk.x, chunk.z));
+            }
             _ => {}
         }
         self.record_light(packet);
@@ -425,6 +434,27 @@ impl Builder {
         // Light sections start one below the world's lowest section, -4.
         let key = (pos.x >> 4, pos.z >> 4, (pos.y >> 4) + 5);
         self.light.get(&key).map_or(0, |layer| nibble(layer, pos))
+    }
+
+    /// Waits until the client holds exactly the chunks within `radius` of `center` that pass `keep`.
+    fn expect_chunks(&mut self, center: (i32, i32), radius: i32, keep: impl Fn(i32, i32) -> bool) {
+        let expected: HashSet<_> = (-radius..=radius)
+            .flat_map(|x| (-radius..=radius).map(move |z| (x, z)))
+            .filter(|&(x, z)| keep(x, z))
+            .map(|(x, z)| (center.0 + x, center.1 + z))
+            .collect();
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while self.chunks != expected {
+            assert!(
+                Instant::now() < deadline,
+                "{}: holds {} chunks, extra {:?}, missing {:?}",
+                self.label,
+                self.chunks.len(),
+                self.chunks.difference(&expected).collect::<Vec<_>>(),
+                expected.difference(&self.chunks).collect::<Vec<_>>()
+            );
+            self.pump("chunks", Duration::from_secs(15), |_, _| Some(()));
+        }
     }
 
     fn expect_light(&mut self, stage: &str, expected: &[(BlockPos, u8)]) {
@@ -1124,12 +1154,14 @@ fn run_shelter_scenario(port: u16, label: &str) {
     b.sync();
 }
 
-/// BuilderA lights the base from the lane north of it while BuilderB watches. Both are in the base's chunk, whose
-/// light neither server sends them: vanilla sends light only for the chunks at a player's view edge, and the client
+/// BuilderA lights the base from the lane north of it; BuilderB watches from three chunks east, where the base's
+/// chunk is at the edge of its view. Vanilla sends light only for the chunks at a player's view edge: the client
 /// lights the others itself from the blocks it is sent.
 const TORCH_A: [f64; 3] = [6.5, -60.0, 2.5];
+const WATCHER_B: [f64; 3] = [52.5, -60.0, 10.5];
 
-/// The light around the torches left burning when the servers stop, in the base's chunk and its neighbors.
+/// The light around the torches left burning when the servers stop. The first five positions are in the base's
+/// chunk, which BuilderB is sent light for; the others are in its neighbors.
 const LIT: [(BlockPos, u8); 9] = [
     (BlockPos { x: 4, y: -60, z: 5 }, 14),
     (BlockPos { x: 8, y: -60, z: 4 }, 14),
@@ -1187,11 +1219,24 @@ fn run_torch_scenario(port: u16, label: &str) {
     let air = block_state("minecraft:air", &[]);
     let torch = block_state("minecraft:torch", &[]);
     a.walk_to(TORCH_A);
+    b.walk_to(WATCHER_B);
+    // A view distance of 2 holds the 7×7 chunks around the player.
+    a.expect_chunks((0, 0), 3, |_, _| true);
+    b.expect_chunks((3, 0), 3, |_, _| true);
 
-    // BuilderA lights the floor with a torch, and both players see it.
+    // BuilderA lights the floor with a torch; both players see it, and BuilderB is sent its light.
     a.select(0); // torch
     a.use_on(at(4, -61, 5), BlockFace::Top, [0.5, 1.0, 0.5]);
     expect_both(&mut a, &mut b, "place torch", &[(at(4, -60, 5), torch)]);
+    b.expect_light(
+        "torch",
+        &[
+            (at(4, -60, 5), 14),
+            (at(5, -60, 5), 13),
+            (at(4, -59, 5), 13),
+            (at(4, -60, 8), 11),
+        ],
+    );
 
     // A soul torch on the side of a stone block gives off less light.
     a.select(1); // soul_torch
@@ -1205,10 +1250,18 @@ fn run_torch_scenario(port: u16, label: &str) {
             block_state("minecraft:soul_wall_torch", &[("facing", "west")]),
         )],
     );
+    b.expect_light(
+        "soul wall torch",
+        &[(at(8, -60, 1), 10), (at(8, -60, 0), 9), (at(4, -60, 5), 14)],
+    );
 
     // BuilderA takes the torch back: only the soul torch's light remains.
     a.start_and_finish_dig(at(4, -60, 5));
     expect_both(&mut a, &mut b, "break torch", &[(at(4, -60, 5), air)]);
+    b.expect_light(
+        "torch removed",
+        &[(at(4, -60, 5), 2), (at(8, -60, 0), 9), (at(4, -60, 8), 0)],
+    );
     a.walk_segment([4.5, -60.0, 5.5]);
     a.expect_counts("collect torch", &[("minecraft:torch", 8)]);
     a.walk_segment(TORCH_A);
@@ -1222,6 +1275,7 @@ fn run_torch_scenario(port: u16, label: &str) {
         "break the soul torch's wall",
         &[(at(9, -60, 1), air), (at(8, -60, 1), air)],
     );
+    b.expect_light("dark", &[(at(8, -60, 1), 0), (at(4, -60, 5), 0)]);
     a.walk_segment([8.5, -60.0, 1.5]);
     a.expect_counts("collect soul torch", &[("minecraft:soul_torch", 4)]);
     a.walk_segment([9.5, -60.0, 1.5]);
@@ -1233,6 +1287,7 @@ fn run_torch_scenario(port: u16, label: &str) {
     a.use_on(at(4, -61, 5), BlockFace::Top, [0.5, 1.0, 0.5]);
     a.use_on(at(9, -60, 4), BlockFace::West, [0.0, 0.5, 0.5]);
     expect_both(&mut a, &mut b, "relight", &final_torches());
+    b.expect_light("relit", &LIT[..5]);
 
     a.sync();
     b.sync();

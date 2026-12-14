@@ -323,15 +323,15 @@ fn offline_players_join_the_void_world() {
             "ChunkBatchStart",
         ]
     );
-    // A view distance of 2 is a 5 by 5 square of chunks.
+    // A view distance of 2 tracks a 7 by 7 square of chunks.
     let chunks = names
         .iter()
         .filter(|n| **n == "ChunkDataAndUpdateLight")
         .count();
-    assert_eq!(chunks, 25);
+    assert_eq!(chunks, 49);
     assert_eq!(
         packets.last(),
-        Some(&play::clientbound::ChunkBatchFinished { batch_size: 25 }.into())
+        Some(&play::clientbound::ChunkBatchFinished { batch_size: 49 }.into())
     );
 
     // Play packets the schema does not have yet, such as Debug Subscription Request (0x17), are ignored.
@@ -393,11 +393,11 @@ fn the_chunk_center_starts_at_the_spawn() {
                 _ => None,
             })
             .collect();
-        assert_eq!(chunks.len(), if external { 0 } else { 25 });
+        assert_eq!(chunks.len(), if external { 0 } else { 49 });
         assert!(
             chunks
                 .iter()
-                .all(|(x, z)| (x - 62).abs() <= 2 && (z + 32).abs() <= 2)
+                .all(|(x, z)| (x - 62).abs() <= 3 && (z + 32).abs() <= 3)
         );
         // Standing at the spawn does not move the center again.
         connection.update_view(1000.5, -499.5, None);
@@ -596,11 +596,11 @@ fn moving_to_an_adjacent_chunk_updates_only_the_entering_and_leaving_columns() {
             _ => None,
         })
         .collect();
-    assert_eq!(unloaded, (-2..=2).map(|z| (-2, z)).collect::<Vec<_>>());
-    assert_eq!(loaded, (-2..=2).map(|z| (3, z)).collect::<Vec<_>>());
+    assert_eq!(unloaded, (-3..=3).map(|z| (-3, z)).collect::<Vec<_>>());
+    assert_eq!(loaded, (-3..=3).map(|z| (4, z)).collect::<Vec<_>>());
     assert_eq!(
         packets.last(),
-        Some(&play::clientbound::ChunkBatchFinished { batch_size: 5 }.into())
+        Some(&play::clientbound::ChunkBatchFinished { batch_size: 7 }.into())
     );
     connection.update_view(17.0, 0.5, None);
     assert!(connection.take_output().is_empty());
